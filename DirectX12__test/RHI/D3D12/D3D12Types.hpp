@@ -1,18 +1,18 @@
-/*****************************************************************//**
+ï»¿/*****************************************************************//**
  * \file   D3D12Types.hpp
- * \brief  RHIŒ^ <-> D3D12 Œ^‚Ì•ÏŠ·
- *		@@D3D12ƒoƒbƒNƒGƒ“ƒh‚Ì‚È‚©‚¾‚¯‚Å include ‚·‚é
+ * \brief  RHIå‹ <-> D3D12 å‹ã®å¤‰æ›
+ *		ã€€ã€€D3D12ãƒãƒƒã‚¯ã‚¨ãƒ³ãƒ‰ã®ãªã‹ã ã‘ã§ include ã™ã‚‹
  * 
- * ì¬Ò keepmm
- * ì¬“ú 2026/9/30
- * XV—š—ğ 9.30
+ * ä½œæˆè€… keepmm
+ * ä½œæˆæ—¥ 2026/9/30
+ * æ›´æ–°å±¥æ­´ 9.30
  * *********************************************************************/
 #pragma once
 
 #include "../../Defines.hpp"
 #include "../RHITypes.hpp"
 
-// ---- ƒtƒH[ƒ}ƒbƒg ---- //
+// ---- ãƒ•ã‚©ãƒ¼ãƒãƒƒãƒˆ ---- //
 inline DXGI_FORMAT ToDXGIFormat(ERHIFormat f) noexcept
 {
 	switch (f)
@@ -54,7 +54,7 @@ inline ERHIFormat FromDXGIFormat(DXGI_FORMAT f)noexcept
 	return ERHIFormat::Unknown;
 }
 
-/// @brief ƒŠƒ\[ƒX–{‘Ì‚ÌƒtƒH[ƒ}ƒbƒg [“x‚ğSRV‚Å‚à“Ç‚Ş‚Æ‚«‚¾‚¯TYPELESS‚É‚·‚é
+/// @brief ãƒªã‚½ãƒ¼ã‚¹æœ¬ä½“ã®ãƒ•ã‚©ãƒ¼ãƒãƒƒãƒˆ æ·±åº¦ã‚’SRVã§ã‚‚èª­ã‚€ã¨ãã ã‘TYPELESSã«ã™ã‚‹
 inline DXGI_FORMAT ToDXGIResourceFormat(ERHIFormat f, ERHITextureUsage usage)noexcept
 {
 	if (f == ERHIFormat::D32_FLOAT && HasAnyFlag(usage, ERHITextureUsage::ShaderResource))
@@ -65,14 +65,26 @@ inline DXGI_FORMAT ToDXGIResourceFormat(ERHIFormat f, ERHITextureUsage usage)noe
 	return ToDXGIFormat(f);
 }
 
-/// @brief SRV‚ÌƒtƒH[ƒ}ƒbƒg [“x‚Í“¯‚¶ƒrƒbƒg—ñ‚ğF‚Æ‚µ‚Ä“Ç‚Ş
+/// @brief SRVã®ãƒ•ã‚©ãƒ¼ãƒãƒƒãƒˆ æ·±åº¦ã¯åŒã˜ãƒ“ãƒƒãƒˆåˆ—ã‚’è‰²ã¨ã—ã¦èª­ã‚€
 inline DXGI_FORMAT ToDXGISrvFormat(ERHIFormat f)noexcept
 {
 	if (f == ERHIFormat::D32_FLOAT) return DXGI_FORMAT_R32_FLOAT;
 	return ToDXGIFormat(f);
 }
 
-// ---- ƒŠƒ\[ƒXó‘Ô ---- //
+/// @brief ã‚¹ãƒ¯ãƒƒãƒ—ãƒã‚§ã‚¤ãƒ³ã®ãƒãƒƒãƒ•ã‚¡å½¢å¼
+/// @brief flip ãƒ¢ãƒ‡ãƒ«ã¯ sRGB å½¢å¼ã§ãƒãƒƒãƒ•ã‚¡ã‚’ä½œã‚Œãªã„ã®ã§ UNORM ã«ã™ã‚‹ï¼ˆsRGB ã¯ RTV å´ã§ä»˜ã‘ã‚‹ï¼‰
+inline DXGI_FORMAT ToDXGISwapChainFormat(ERHIFormat f) noexcept
+{
+	switch (f)
+	{
+	case ERHIFormat::R8G8B8A8_UNORM_SRGB:	return DXGI_FORMAT_R8G8B8A8_UNORM;
+	case ERHIFormat::B8G8R8A8_UNORM_SRGB:	return DXGI_FORMAT_B8G8R8A8_UNORM;
+	default:								return ToDXGIFormat(f);
+	}
+}
+
+// ---- ãƒªã‚½ãƒ¼ã‚¹çŠ¶æ…‹ ---- //
 inline D3D12_RESOURCE_STATES ToD3D12ResourceStates(ERHIResourceState s) noexcept
 {
 	struct Pair { ERHIResourceState rhi; D3D12_RESOURCE_STATES d3d; };
@@ -92,7 +104,7 @@ inline D3D12_RESOURCE_STATES ToD3D12ResourceStates(ERHIResourceState s) noexcept
 		{ ERHIResourceState::IndirectArgument,		D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT },
 	};
 
-	// Undefined / Common / Present ‚Í D3D12 ‚Å‚Í‚Ç‚ê‚à 0(COMMON)
+	// Undefined / Common / Present ã¯ D3D12 ã§ã¯ã©ã‚Œã‚‚ 0(COMMON)
 	D3D12_RESOURCE_STATES r = D3D12_RESOURCE_STATE_COMMON;
 	for (const Pair& p : TABLE)
 	{
@@ -101,7 +113,7 @@ inline D3D12_RESOURCE_STATES ToD3D12ResourceStates(ERHIResourceState s) noexcept
 	return r;
 }
 
-// ---- ƒƒ‚ƒŠ —p“rƒtƒ‰ƒO ---- //
+// ---- ãƒ¡ãƒ¢ãƒª ç”¨é€”ãƒ•ãƒ©ã‚° ---- //
 
 inline D3D12_HEAP_TYPE ToD3D12HeapType(ERHIMemoryType m) noexcept
 {
@@ -131,7 +143,7 @@ inline D3D12_RESOURCE_FLAGS ToD3D12ResourceFlags(ERHITextureUsage u)noexcept
 	if (HasAnyFlag(u, ERHITextureUsage::DepthStencil))
 	{
 		f |= D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
-		// SRV ‚Å“Ç‚Ü‚È‚¢[“x‚Í–¾¦‚µ‚Ä‚¨‚­‚ÆAƒhƒ‰ƒCƒo‚ªˆ³k‚È‚Ç‚ÅÅ“K‰»‚Å‚«‚é
+		// SRV ã§èª­ã¾ãªã„æ·±åº¦ã¯æ˜ç¤ºã—ã¦ãŠãã¨ã€ãƒ‰ãƒ©ã‚¤ãƒãŒåœ§ç¸®ãªã©ã§æœ€é©åŒ–ã§ãã‚‹
 		if (!HasAnyFlag(u, ERHITextureUsage::ShaderResource))
 		{
 			f |= D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;
@@ -142,13 +154,13 @@ inline D3D12_RESOURCE_FLAGS ToD3D12ResourceFlags(ERHITextureUsage u)noexcept
 
 inline D3D12_RESOURCE_FLAGS ToD3D12ResourceFlags(ERHIBufferUsage u) noexcept
 {
-	// D3D12 ‚Ìƒoƒbƒtƒ@‚Í UAV ‚Ì‹–‰Â‚¾‚¯
+	// D3D12 ã®ãƒãƒƒãƒ•ã‚¡ã¯ UAV ã®è¨±å¯ã ã‘
 	return HasAnyFlag(u, ERHIBufferUsage::UnorderedAccess)
 		? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
 		: D3D12_RESOURCE_FLAG_NONE;
 }
 
-// ---- ƒvƒŠƒ~ƒeƒBƒu ---- //
+// ---- ãƒ—ãƒªãƒŸãƒ†ã‚£ãƒ– ---- //
 inline D3D12_PRIMITIVE_TOPOLOGY_TYPE ToD3D12TopologyType(ERHIPrimitiveTopology t) noexcept
 {
 	switch(t)
@@ -172,7 +184,7 @@ inline D3D_PRIMITIVE_TOPOLOGY ToD3D12Topology(ERHIPrimitiveTopology t)noexcept
 	}
 }
 
-// ---- ƒ‰ƒXƒ^ƒ‰ƒCƒU / [“x ---- //
+// ---- ãƒ©ã‚¹ã‚¿ãƒ©ã‚¤ã‚¶ / æ·±åº¦ ---- //
 inline D3D12_CULL_MODE ToD3D12CullMode(ERHICullMode c)noexcept
 {
 	switch (c)
@@ -203,7 +215,7 @@ inline D3D12_COMPARISON_FUNC ToD3D12Comparison(ERHICompareFunc c)noexcept
 	}
 }
 
-// ---- ƒuƒŒƒ“ƒh ---- //
+// ---- ãƒ–ãƒ¬ãƒ³ãƒ‰ ---- //
 
 inline D3D12_BLEND ToD3D12Blend(ERHIBlendFactor b)noexcept
 {
@@ -235,13 +247,13 @@ inline D3D12_BLEND_OP ToD3D12BlendOp(ERHIBlendOp op) noexcept
 	}
 }
 
-/// @brief R=1 G=2 B=4 A=8 ‚Í D3D12_COLOR_WRITE_ENABLE ‚Æ“¯‚¶•À‚Ñ‚È‚Ì‚Å‚»‚Ì‚Ü‚Ü“n‚¹‚é
+/// @brief R=1 G=2 B=4 A=8 ã¯ D3D12_COLOR_WRITE_ENABLE ã¨åŒã˜ä¸¦ã³ãªã®ã§ãã®ã¾ã¾æ¸¡ã›ã‚‹
 inline UINT8 ToD3D12WriteMask(ERHIColorWriteMask m) noexcept
 {
 	return static_cast<UINT8>(m);
 }
 
-// ---- ƒTƒ“ƒvƒ‰[ ---- //
+// ---- ã‚µãƒ³ãƒ—ãƒ©ãƒ¼ ---- //
 inline D3D12_FILTER ToD3D12Filter(ERHIFilter f, bool compare)noexcept
 {
 	switch (f)
@@ -275,7 +287,7 @@ inline D3D12_STATIC_BORDER_COLOR ToD3D12BorderColor(ERHIBorderColor c) noexcept
 	}
 }
 
-/// @brief D3D12 ‚Íu1 ƒXƒe[ƒW‚¾‚¯v‚©u‘S•”v‚µ‚©‘I‚×‚È‚¢
+/// @brief D3D12 ã¯ã€Œ1 ã‚¹ãƒ†ãƒ¼ã‚¸ã ã‘ã€ã‹ã€Œå…¨éƒ¨ã€ã—ã‹é¸ã¹ãªã„
 inline D3D12_SHADER_VISIBILITY ToD3D12Visibility(ERHIShaderStage s) noexcept
 {
 	if (s == ERHIShaderStage::Vertex)	return D3D12_SHADER_VISIBILITY_VERTEX;
@@ -284,7 +296,7 @@ inline D3D12_SHADER_VISIBILITY ToD3D12Visibility(ERHIShaderStage s) noexcept
 }
 
 // ---------------------------------------------------//
-//					ƒrƒ…[ƒ|[ƒg / ‹éŒ`				  //
+//					ãƒ“ãƒ¥ãƒ¼ãƒãƒ¼ãƒˆ / çŸ©å½¢				  //
 // ---------------------------------------------------//
 inline D3D12_VIEWPORT ToD3D12Viewport(const RHIViewport& v) noexcept
 {
@@ -297,9 +309,9 @@ inline D3D12_RECT ToD3D12Rect(const RHIRect& r) noexcept
 }
 
 // ---------------------------------------------------//
-//						ƒfƒoƒbƒO–¼					  //
+//						ãƒ‡ãƒãƒƒã‚°å					  //
 // ---------------------------------------------------//
-/// @brief PIX / ƒfƒoƒbƒOƒŒƒCƒ„[‚Éo‚é–¼‘O‚ğ•t‚¯‚éiUTF-8 ¨ UTF-16B127 •¶š‚Ü‚Åj
+/// @brief PIX / ãƒ‡ãƒãƒƒã‚°ãƒ¬ã‚¤ãƒ¤ãƒ¼ã«å‡ºã‚‹åå‰ã‚’ä»˜ã‘ã‚‹ï¼ˆUTF-8 â†’ UTF-16ã€‚127 æ–‡å­—ã¾ã§ï¼‰
 inline void SetD3D12DebugName(ID3D12Object* obj, const char* name)
 {
 	if (obj == nullptr || name == nullptr || name[0] == '\0') return;

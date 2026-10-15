@@ -1,19 +1,19 @@
-/*****************************************************************//**
+ï»¿/*****************************************************************//**
  * \file   IRHIDevice.hpp
- * \brief  RHI ƒfƒoƒCƒXB GPU ƒIƒuƒWƒFƒNƒg‚Ì¶¬EƒLƒ…[“Š“üE’x‰„‰ğ•ú‚Ì‘‹Œû
+ * \brief  RHI ãƒ‡ãƒã‚¤ã‚¹ã€‚ GPU ã‚ªãƒ–ã‚¸ã‚§ã‚¯ãƒˆã®ç”Ÿæˆãƒ»ã‚­ãƒ¥ãƒ¼æŠ•å…¥ãƒ»é…å»¶è§£æ”¾ã®çª“å£
  * 
- * ì¬Ò keepmm
- * ì¬“ú 2026/9/29
- * XV—š—ğ 9.30 ì¬
+ * ä½œæˆè€… keepmm
+ * ä½œæˆæ—¥ 2026/9/29
+ * æ›´æ–°å±¥æ­´ 9.30 ä½œæˆ
  * memo RHI(Render Hardware Interface
  * *********************************************************************/
 #pragma once
 
 #include "RHITypes.hpp"
 
-/// @brief ƒXƒŒƒbƒh‹K–ñ
-/// @brief Create* ‚Ç‚ÌƒXƒŒƒbƒh‚©‚ç‚Å‚àŒÄ‚Î‚ê‚é(AsyncLoader‹ó‚Ìƒ[ƒh—p)
-/// @brief Submit : 1 ƒXƒŒƒbƒh‚©‚ç‚¾‚¯ŒÄ‚Ô(Vulkan ‚Ì vkQueueSubmit‚ÍŠO•”“¯Šú‚ª•K—v)
+/// @brief ã‚¹ãƒ¬ãƒƒãƒ‰è¦ç´„
+/// @brief Create* ã©ã®ã‚¹ãƒ¬ãƒƒãƒ‰ã‹ã‚‰ã§ã‚‚å‘¼ã°ã‚Œã‚‹(AsyncLoaderç©ºã®ãƒ­ãƒ¼ãƒ‰ç”¨)
+/// @brief Submit : 1 ã‚¹ãƒ¬ãƒƒãƒ‰ã‹ã‚‰ã ã‘å‘¼ã¶(Vulkan ã® vkQueueSubmitã¯å¤–éƒ¨åŒæœŸãŒå¿…è¦)
 class IRHIDevice
 {
 public:
@@ -22,69 +22,81 @@ public:
 	IRHIDevice(const IRHIDevice&) = delete;
 	IRHIDevice& operator=(const IRHIDevice&) = delete;
 
-	// ---- î•ñ ---- //
+	// ---- æƒ…å ± ---- //
 	virtual ERHIBackend GetBackend() const noexcept = 0;
 	virtual const RHIDeviceCaps& GetCaps() const noexcept = 0;
 
 	virtual uint32_t GetFramesInFlight() const noexcept = 0;
 
-	// ---- ƒŠƒ\[ƒX¶¬ ---- //
+	// ---- ãƒªã‚½ãƒ¼ã‚¹ç”Ÿæˆ ---- //
 
-	/// @brief ƒeƒNƒXƒ`ƒƒ‚ğì‚éB¶¬’¼Œã‚Íí‚É Undefined ‚È‚Ì‚Å
-	/// @brief Å‰‚Ég‚¤‘O‚É Transition(Undefined -> –Ú“I‚Ìó‘Ô) ‚ğ‹L˜^‚·‚é‚±‚Æ
+	/// @brief ãƒ†ã‚¯ã‚¹ãƒãƒ£ã‚’ä½œã‚‹ã€‚ç”Ÿæˆç›´å¾Œã¯å¸¸ã« Undefined ãªã®ã§
+	/// @brief æœ€åˆã«ä½¿ã†å‰ã« Transition(Undefined -> ç›®çš„ã®çŠ¶æ…‹) ã‚’è¨˜éŒ²ã™ã‚‹ã“ã¨
 	virtual RHITextureRef CreateTexture(
 		_In_ const RHITextureDesc& desc
 	) = 0;
 
-	/// @brief ƒoƒbƒtƒ@‚ğì‚é
-	/// @param initialData Upload‚Ì‚Æ‚«‚¾‚¯—LŒøB¶¬‚Æ“¯‚É‘‚«‚Ş(GpuOnly‚Ö‚Ì“]‘—‚ÍƒRƒ}ƒ“ƒhƒŠƒXƒg‚Å)
+	/// @brief ãƒãƒƒãƒ•ã‚¡ã‚’ä½œã‚‹
+	/// @param initialData Uploadã®ã¨ãã ã‘æœ‰åŠ¹ã€‚ç”Ÿæˆã¨åŒæ™‚ã«æ›¸ãè¾¼ã‚€(GpuOnlyã¸ã®è»¢é€ã¯ã‚³ãƒãƒ³ãƒ‰ãƒªã‚¹ãƒˆã§)
 	/// @return 
 	virtual RHIBufferRef CreateBuffer(
 		_In_ const RHIBufferDesc& desc,
 		_In_opt_ const void* initialData = nullptr
 	) = 0;
 
-	// ---- ƒpƒCƒvƒ‰ƒCƒ“¶¬ ---- //
+	/// @brief ãƒ†ã‚¯ã‚¹ãƒãƒ£ã¨ãƒãƒƒãƒ•ã‚¡ã®é–“ã§ã‚³ãƒ”ãƒ¼ã™ã‚‹ã¨ãã®ä¸¦ã³ã‚’æ±‚ã‚ã‚‹
+	/// @param out numSubresources å€‹ã¶ã‚“æ›¸ãè¾¼ã‚€ï¼ˆfirstSubresource ã‹ã‚‰é †ã«ï¼‰
+	/// @return å¿…è¦ãªãƒãƒƒãƒ•ã‚¡ã®åˆè¨ˆãƒã‚¤ãƒˆæ•°ã€‚å¤±æ•—æ™‚ã¯ 0
+	virtual uint64_t GetCopyableFootprints(
+		_In_ IRHITexture* texture,
+		_In_ uint32_t firstSubresource,
+		_In_ uint32_t numSubresources,
+		_Out_writes_(numSubresources) RHISubresourceFootprint* out
+	) = 0;
 
-	/// @brief ƒ‹[ƒgƒVƒOƒlƒ`ƒƒ / VkPipelineLayout‚ğì‚é
+	// ---- ãƒ‘ã‚¤ãƒ—ãƒ©ã‚¤ãƒ³ç”Ÿæˆ ---- //
+
+	/// @brief ãƒ«ãƒ¼ãƒˆã‚·ã‚°ãƒãƒãƒ£ / VkPipelineLayoutã‚’ä½œã‚‹
 	/// @param desc 
 	/// @return 
 	virtual RHIPipelineLayoutRef CreatePipelineLayout(
 		_In_ const RHIPipelineLayoutDesc& desc
 	) = 0;
 
-	/// @brief ƒOƒ‰ƒtƒBƒbƒNƒX PSO ‚ğì‚é
+	/// @brief ã‚°ãƒ©ãƒ•ã‚£ãƒƒã‚¯ã‚¹ PSO ã‚’ä½œã‚‹
 	virtual RHIPipelineStateRef CreatePipelineState(
 		_In_ const RHIGraphicsPipelineDesc& desc
 		// 
 	) = 0;
 
+	/// @brief layout ã® TextureTable ã‚¹ãƒ­ãƒƒãƒˆç”¨ã®ãƒ‡ã‚¹ã‚¯ãƒªãƒ—ã‚¿ãƒ†ãƒ¼ãƒ–ãƒ«ã‚’ä½œã‚‹
+	/// @brief æšæ•°ã¯ãã®ã‚¹ãƒ­ãƒƒãƒˆã® countã€‚æœ€åˆã¯å…¨éƒ¨ç©ºï¼ˆã‚·ã‚§ãƒ¼ãƒ€ãƒ¼ã‹ã‚‰ã¯ 0 ãŒèª­ã‚ã‚‹ï¼‰
 	virtual RHIDescriptorTableRef CreateDescriptorTable(
 		_In_ IRHIPipelineLayout* layout,
 		_In_ uint32_t slot
 	) = 0;
 
-	// ---- ƒRƒ}ƒ“ƒh / “¯Šú / •\¦ ---- //
+	// ---- ã‚³ãƒãƒ³ãƒ‰ / åŒæœŸ / è¡¨ç¤º ---- //
 
-	/// @brief ƒRƒ}ƒ“ƒhƒŠƒXƒg‚ğì‚é ƒAƒƒP[ƒ^(VkCommandPool)‚ğˆê‚Â“à•ï
+	/// @brief ã‚³ãƒãƒ³ãƒ‰ãƒªã‚¹ãƒˆã‚’ä½œã‚‹ ã‚¢ãƒ­ã‚±ãƒ¼ã‚¿(VkCommandPool)ã‚’ä¸€ã¤å†…åŒ…
 	virtual RHICommandListRef CreateCommandList(
 		_In_opt_ const char* debugName = nullptr
 	) = 0;
 
-	/// @brief ƒtƒFƒ“ƒX
+	/// @brief ãƒ•ã‚§ãƒ³ã‚¹
 	/// @brief D3D12 : ID3D12Device
-	/// @brief Vulkan : timeline semaphore(1.2•W€)
+	/// @brief Vulkan : timeline semaphore(1.2æ¨™æº–)
 	virtual RHIFenceRef CreateFence(
 		_In_ const uint64_t initialValue = 0
 	) = 0;
 
-	/// @brief ƒXƒƒbƒvƒ`ƒFƒCƒ“‚ğì‚é
+	/// @brief ã‚¹ãƒ¯ãƒƒãƒ—ãƒã‚§ã‚¤ãƒ³ã‚’ä½œã‚‹
 	virtual RHISwapChainRef CreateSwapChain(
 		_In_ const RHISwapChainDesc& desc
 	) = 0;
 
-	/// @brief ƒRƒ}ƒ“ƒhƒŠƒXƒg‚ğƒOƒ‰ƒtƒBƒbƒNƒLƒ…[‚Ö“Š“ü‚·‚é
-	/// @param signalFence ”ñ null ‚È‚ç“Š“üŒã‚É signalValue‚ğƒVƒOƒiƒ‹‚·‚é
+	/// @brief ã‚³ãƒãƒ³ãƒ‰ãƒªã‚¹ãƒˆã‚’ã‚°ãƒ©ãƒ•ã‚£ãƒƒã‚¯ã‚­ãƒ¥ãƒ¼ã¸æŠ•å…¥ã™ã‚‹
+	/// @param signalFence é null ãªã‚‰æŠ•å…¥å¾Œã« signalValueã‚’ã‚·ã‚°ãƒŠãƒ«ã™ã‚‹
 	virtual void Submit(
 		_In_reads_(count) IRHICommandList* const* lists,
 		_In_ uint32_t count,
@@ -92,21 +104,21 @@ public:
 		_In_ uint64_t signalValue = 0
 	) = 0;
 
-	/// @brief GPU‚ª‘Sì‹Æ‚ğI‚¦‚é‚Ü‚ÅCPU‚ğ~‚ß‚é
+	/// @brief GPUãŒå…¨ä½œæ¥­ã‚’çµ‚ãˆã‚‹ã¾ã§CPUã‚’æ­¢ã‚ã‚‹
 	virtual void WaitIdle() = 0;
 
-	// ---- ƒtƒŒ[ƒ€ŠÇ— ---- //
+	// ---- ãƒ•ãƒ¬ãƒ¼ãƒ ç®¡ç† ---- //
 
-	/// @brief ƒtƒŒ[ƒ€‚Ì‹L˜^ŠJn‚ğ’Ê’m
-	/// @param slot frameNumber % frameInFlight ŒÄ‚Ño‚µ‘¤‚Í‚±‚ÌƒXƒƒbƒg‚Ì‘O‰ñ•ª‚ÌGPUŠ®—¹‚ğ‘Ò‚Á‚Ä‚©‚çŒÄ‚Ô 
+	/// @brief ãƒ•ãƒ¬ãƒ¼ãƒ ã®è¨˜éŒ²é–‹å§‹ã‚’é€šçŸ¥
+	/// @param slot frameNumber % frameInFlight å‘¼ã³å‡ºã—å´ã¯ã“ã®ã‚¹ãƒ­ãƒƒãƒˆã®å‰å›åˆ†ã®GPUå®Œäº†ã‚’å¾…ã£ã¦ã‹ã‚‰å‘¼ã¶ 
 	virtual void BeginFrame(
 		_In_ uint32_t slot
 	) = 0;
 
-	// ---- ˆÚsŠúŠÔ—p‚Ì”²‚¯“¹ ---- //
+	// ---- ç§»è¡ŒæœŸé–“ç”¨ã®æŠœã‘é“ ---- //
 
 	/// @brief ID3D12 : ID3D12Device* / VK : VkDevice
-	/// @brief ImGui ‰Šú‰»‚â–¢ˆÚs‚ÌƒpƒX—p
+	/// @brief ImGui åˆæœŸåŒ–ã‚„æœªç§»è¡Œã®ãƒ‘ã‚¹ç”¨
 	virtual void* GetNativeDevice() const noexcept = 0;
 
 	/// @brief ID3D12 : ID3D12CommandQueue* / VK : VkQueue 
@@ -115,7 +127,7 @@ protected:
 	IRHIDevice() = default;
 };
 
-/// @brief desc.backend‚É‰‚¶‚½ƒfƒoƒCƒX‚ğì‚é
+/// @brief desc.backendã«å¿œã˜ãŸãƒ‡ãƒã‚¤ã‚¹ã‚’ä½œã‚‹
 std::unique_ptr<IRHIDevice> CreateRHIDevice(
 	_In_ const RHIDeviceDesc& desc
 );

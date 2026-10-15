@@ -1,10 +1,10 @@
-/*****************************************************************//**
+ï»¿/*****************************************************************//**
  * \file   IRHITexture.hpp
- * \brief  RHI ƒeƒNƒXƒ`ƒƒ
+ * \brief  RHI ãƒ†ã‚¯ã‚¹ãƒãƒ£
  * 
- * ì¬Ò keepmm
- * ì¬“ú 2026/9/30
- * XV—š—ğ 9.30 ì¬
+ * ä½œæˆè€… keepmm
+ * ä½œæˆæ—¥ 2026/9/30
+ * æ›´æ–°å±¥æ­´ 9.30 ä½œæˆ
  * *********************************************************************/
 #pragma once
 
@@ -13,7 +13,7 @@
 class IRHITexture : public IRHIObject
 {
 public:
-	/// @brief ¶¬‚ÌDesc
+	/// @brief ç”Ÿæˆæ™‚ã®Desc
 	virtual const RHITextureDesc& GetDesc() const noexcept = 0;
 
 	/// @brief D3D12 : ID3D12Resource* / VK : VkImage

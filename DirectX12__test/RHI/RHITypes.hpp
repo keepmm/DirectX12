@@ -1,10 +1,10 @@
-/*****************************************************************//**
+ï»¿/*****************************************************************//**
  * \file   RHITypes.hpp
- * \brief  RHI ‹¤’ÊƒtƒH[ƒ}ƒbƒg‚Ì’è‹`
+ * \brief  RHI å…±é€šãƒ•ã‚©ãƒ¼ãƒãƒƒãƒˆã®å®šç¾©
  * 
- * ì¬Ò keepmm
- * ì¬“ú 2026/9/29
- * XV—š—ğ 9.29 ì¬
+ * ä½œæˆè€… keepmm
+ * ä½œæˆæ—¥ 2026/9/29
+ * æ›´æ–°å±¥æ­´ 9.29 ä½œæˆ
  * memo RHI(Render Hardware Interface
  * *********************************************************************/
 #pragma once
@@ -16,7 +16,7 @@
 #include <type_traits>
 #include <vector>
 
-// ‘O•ûéŒ¾
+// å‰æ–¹å®£è¨€
 
 class IRHIDevice;
 class IRHITexture;
@@ -28,7 +28,7 @@ class IRHICommandList;
 class IRHIFence;
 class IRHISwapChain;
 
-// GPUƒIƒuƒWƒFƒNƒg‚ÌQÆ
+// GPUã‚ªãƒ–ã‚¸ã‚§ã‚¯ãƒˆã®å‚ç…§
 
 using RHITextureRef = std::shared_ptr<IRHITexture>;
 using RHIBufferRef = std::shared_ptr<IRHIBuffer>;
@@ -39,7 +39,7 @@ using RHICommandListRef = std::shared_ptr<IRHICommandList>;
 using RHIFenceRef = std::shared_ptr<IRHIFence>;
 using RHISwapChainRef = std::shared_ptr<IRHISwapChain>;
 
-/// @brief RHI ƒIƒuƒWƒFƒNƒg‚Ì‹¤’ÊŠî’ê
+/// @brief RHI ã‚ªãƒ–ã‚¸ã‚§ã‚¯ãƒˆã®å…±é€šåŸºåº•
 class IRHIObject
 {
 public:
@@ -51,7 +51,7 @@ protected:
 	IRHIObject() = default;
 };
 
-// ƒrƒbƒgƒtƒ‰ƒO eum ‚Ì‰‰Zq
+// ãƒ“ãƒƒãƒˆãƒ•ãƒ©ã‚° eum ã®æ¼”ç®—å­
 #define RHI_ENUM_FLAGS(E)														\
 	constexpr E operator|(E a, E b) noexcept									\
 	{																			\
@@ -70,7 +70,7 @@ protected:
 		return (static_cast<U>(v) & static_cast<U>(f)) != 0;					\
 	}															  \
 
-// ƒoƒbƒNƒGƒ“ƒh
+// ãƒãƒƒã‚¯ã‚¨ãƒ³ãƒ‰
 enum class ERHIBackend : uint8_t
 {
 	D3D12,
@@ -78,7 +78,7 @@ enum class ERHIBackend : uint8_t
 	// Metal
 };
 
-// ƒtƒH[ƒ}ƒbƒg
+// ãƒ•ã‚©ãƒ¼ãƒãƒƒãƒˆ
 enum class ERHIFormat : uint8_t
 {
 	Unknown = 0,
@@ -86,29 +86,29 @@ enum class ERHIFormat : uint8_t
 	// 8bit/ch
 	R8G8B8A8_UNORM,
 	R8G8B8A8_UNORM_SRGB,
-	B8G8R8A8_UNORM,			// Vulkan ‚ÌƒXƒƒbƒvƒ`ƒFƒCƒ“‚Í‚±‚¿‚ç‚µ‚©o‚È‚¢ŠÂ‹«‚ª‚ ‚é
+	B8G8R8A8_UNORM,			// Vulkan ã®ã‚¹ãƒ¯ãƒƒãƒ—ãƒã‚§ã‚¤ãƒ³ã¯ã“ã¡ã‚‰ã—ã‹å‡ºãªã„ç’°å¢ƒãŒã‚ã‚‹
 	B8G8R8A8_UNORM_SRGB,
 
-	// ƒpƒbƒN
+	// ãƒ‘ãƒƒã‚¯
 	R10G10B10A2_UNORM,
 	R11G11B10_FLOAT,
 
 	// 16bit
-	R16_UINT,	// ƒCƒ“ƒfƒbƒNƒX
-	R16G16B16A16_FLOAT,	// HDRƒV[ƒ“
+	R16_UINT,	// ã‚¤ãƒ³ãƒ‡ãƒƒã‚¯ã‚¹
+	R16G16B16A16_FLOAT,	// HDRã‚·ãƒ¼ãƒ³
 
 	// 32bit
-	R32_UINT,	// ƒCƒ“ƒfƒbƒNƒX
+	R32_UINT,	// ã‚¤ãƒ³ãƒ‡ãƒƒã‚¯ã‚¹
 	R32_FLOAT,
 	R32G32_FLOAT,
-	R32G32B32_FLOAT,	// ’¸“_‘®«—p
+	R32G32B32_FLOAT,	// é ‚ç‚¹å±æ€§ç”¨
 	R32G32B32A32_FLOAT,
 	R32G32B32A32_UINT,	// BLENDINDICES
 	
-	// [“x
+	// æ·±åº¦
 	D32_FLOAT,
 
-	// ƒuƒƒbƒNˆ³k(DxTex ‚Å DDX ‚ğ“Ç‚Şê‡)
+	// ãƒ–ãƒ­ãƒƒã‚¯åœ§ç¸®(DxTex ã§ DDX ã‚’èª­ã‚€å ´åˆ)
 	BC1_UNORM,
 	BC1_UNORM_SRGB,
 	BC3_UNORM,
@@ -130,7 +130,7 @@ constexpr bool IsCompressedFormat(ERHIFormat f) noexcept
 	return f >= ERHIFormat::BC1_UNORM && f <= ERHIFormat::BC7_UNORM_SRGB;
 }
 
-// 1 —v‘f“–‚½‚è‚ÌƒoƒCƒg” (BCŒY‚Í 4x4 ƒuƒƒbƒN“–‚½‚è)
+// 1 è¦ç´ å½“ãŸã‚Šã®ãƒã‚¤ãƒˆæ•° (BCåˆ‘ã¯ 4x4 ãƒ–ãƒ­ãƒƒã‚¯å½“ãŸã‚Š)
 constexpr uint32_t GetFormatByteSize(ERHIFormat f)noexcept
 {
 	switch (f)
@@ -161,17 +161,17 @@ constexpr uint32_t GetFormatByteSize(ERHIFormat f)noexcept
 	}
 }
 
-// ƒŠƒ\[ƒXó‘Ô
+// ãƒªã‚½ãƒ¼ã‚¹çŠ¶æ…‹
 
 enum class ERHIResourceState : uint32_t
 {
-	Undefined = 0,	// ’†g•s—v D3D12 : COMMON / VK : LAYOUT_UNDEFINED(“à—e”jŠü) 
+	Undefined = 0,	// ä¸­èº«ä¸è¦ D3D12 : COMMON / VK : LAYOUT_UNDEFINED(å†…å®¹ç ´æ£„) 
 	Common = 1u << 0,	// D3D12 : COMMON / VK : GENERAL
 	VertexBuffer = 1u << 1, // D3D12 : VERTEX_AND_CONSTANT_BUFFER / VK : VERTEX_BUFFER
 	IndexBuffer = 1u << 2,	// D3D12 : INDEX
 	ConstantBuffer = 1u << 3, // D3D12 : VERTEX_AND_CONSTANT_BUFFER / VK : UNIFORM_BUFFER
 	ShaderResourcePS = 1u << 4, // D3D12 : PIXEL_SHADER_RESOURCE
-	ShaderResourceNonPS = 1u << 5, // D3D12 NON_PIXEL_SHADER_RESOURCE(VS‚Ìƒ{[ƒ“ SRV“™)
+	ShaderResourceNonPS = 1u << 5, // D3D12 NON_PIXEL_SHADER_RESOURCE(VSã®ãƒœãƒ¼ãƒ³ SRVç­‰)
 	UnorderedAccess = 1u << 6,
 	RenderTarget = 1u << 7,
 	DepthWrite = 1u << 8,
@@ -183,18 +183,18 @@ enum class ERHIResourceState : uint32_t
 
 	ShaderResource = ShaderResourcePS | ShaderResourceNonPS,
 
-	// Uploadƒoƒbƒtƒ@‚ÌŒÅ’èó‘Ô D3D12_RESOURCE_STATE_GENERIC_READ‚Æ“¯‚¶
+	// Uploadãƒãƒƒãƒ•ã‚¡ã®å›ºå®šçŠ¶æ…‹ D3D12_RESOURCE_STATE_GENERIC_READã¨åŒã˜
 	GenericRead = VertexBuffer | IndexBuffer | ConstantBuffer | ShaderResource | IndirectArgument | CopySrc,
 };
 RHI_ENUM_FLAGS(ERHIResourceState)
 
-// ‘‚«‚İó‘Ô‚©‚Ç‚¤‚©
+// æ›¸ãè¾¼ã¿çŠ¶æ…‹ã‹ã©ã†ã‹
 constexpr bool IsWriteState(ERHIResourceState s)noexcept
 {
 	return HasAnyFlag(s, ERHIResourceState::UnorderedAccess | ERHIResourceState::RenderTarget | ERHIResourceState::DepthWrite | ERHIResourceState::CopyDst);
 }
 
-/// @brief PSO‚É‚½‚¹‚é Vulkan ‚Íƒgƒ|ƒƒW[‚ªƒpƒCƒvƒ‰ƒCƒ“‚ÉÄ‚«‚Ü‚ê‚é
+/// @brief PSOã«æŒãŸã›ã‚‹ Vulkan ã¯ãƒˆãƒãƒ­ã‚¸ãƒ¼ãŒãƒ‘ã‚¤ãƒ—ãƒ©ã‚¤ãƒ³ã«ç„¼ãè¾¼ã¾ã‚Œã‚‹
 enum class ERHIPrimitiveTopology : uint8_t
 {
 	TriangleList,
@@ -204,7 +204,7 @@ enum class ERHIPrimitiveTopology : uint8_t
 	PointList
 };
 
-/// @brief ƒƒ‚ƒŠ / —p“r / ŸŒ³
+/// @brief ãƒ¡ãƒ¢ãƒª / ç”¨é€” / æ¬¡å…ƒ
 enum class ERHIMemoryType : uint8_t
 {
 	GpuOnly,	// D3D12 : DEFAULT / VK : DEVICE_LOCAL
@@ -222,7 +222,7 @@ enum class ERHITextureUsage : uint8_t
 };
 RHI_ENUM_FLAGS(ERHITextureUsage)
 
-/// @brief ƒoƒbƒtƒ@—p“r D3D12‚Í‚Ù‚Ú•s—v Vulkan‚É‚ÍVkBufferUsageFlags ‚É•K{
+/// @brief ãƒãƒƒãƒ•ã‚¡ç”¨é€” D3D12ã¯ã»ã¼ä¸è¦ Vulkanã«ã¯VkBufferUsageFlags ã«å¿…é ˆ
 enum class ERHIBufferUsage : uint32_t
 {
 	None = 0,
@@ -235,6 +235,7 @@ enum class ERHIBufferUsage : uint32_t
 	CopySrc = 1u << 6,
 	CopyDst = 1u << 7,
 };
+RHI_ENUM_FLAGS(ERHIBufferUsage)
 
 enum class ERHITextureDimension : uint8_t
 {
@@ -245,7 +246,7 @@ enum class ERHITextureDimension : uint8_t
 };
 
 
-/// @brief Å“K‰»ƒNƒŠƒA’l
+/// @brief æœ€é©åŒ–ã‚¯ãƒªã‚¢å€¤
 /// @brief aaa
 struct RHIClearValue
 {
@@ -254,13 +255,13 @@ struct RHIClearValue
 	uint8_t stencil = 0;
 };
 
-/// @brief ƒeƒNƒXƒ`ƒƒ¶¬î•ñ ¶¬’¼Œã‚Ìó‘Ô‚Íí‚ÉERHIResouceState::Undeifned
+/// @brief ãƒ†ã‚¯ã‚¹ãƒãƒ£ç”Ÿæˆæƒ…å ± ç”Ÿæˆç›´å¾Œã®çŠ¶æ…‹ã¯å¸¸ã«ERHIResouceState::Undeifned
 struct RHITextureDesc
 {
 	ERHITextureDimension dimension = ERHITextureDimension::Texture2D;
 	uint32_t width				= 1;
 	uint32_t height				= 1;
-	uint32_t depthOrArraySize	= 1;	// Cube ‚Í6
+	uint32_t depthOrArraySize	= 1;	// Cube ã¯6
 	uint32_t mipLevels			= 1;
 	uint32_t sampleCount		= 1;
 	ERHIFormat format = ERHIFormat::R8G8B8A8_UNORM;
@@ -269,19 +270,47 @@ struct RHITextureDesc
 	const char* debugName = nullptr;
 };
 
-/// @brief ƒoƒbƒtƒ@¶¬î•ñ ‰Šúó‘Ô‚Ímemory‚ÅŒˆ‚ß‚é
-/// @brief GpuOnly = Undefined / Upload = generiRead (ŒÅ’è) ReadBack = COpyDst(ŒÅ’è)
+/// @brief ãƒãƒƒãƒ•ã‚¡ç”Ÿæˆæƒ…å ± åˆæœŸçŠ¶æ…‹ã¯memoryã§æ±ºã‚ã‚‹
+/// @brief GpuOnly = Undefined / Upload = generiRead (å›ºå®š) ReadBack = COpyDst(å›ºå®š)
 struct RHIBufferDesc
 {
 	uint64_t size = 0;
-	uint32_t stride = 0;	// structuredBuffer‚Ì—v‘fƒTƒCƒY ‚»‚êˆÈŠO‚Í0
+	uint32_t stride = 0;	// structuredBufferã®è¦ç´ ã‚µã‚¤ã‚º ãã‚Œä»¥å¤–ã¯0
 
 	ERHIBufferUsage usage = ERHIBufferUsage::None;
 	ERHIMemoryType memory = ERHIMemoryType::GpuOnly;
 	const char* debugName = nullptr;
 };
 
-/// @brief ƒpƒCƒvƒ‰ƒCƒ“ƒŒƒCƒAƒEƒg
+/// @brief ãƒ†ã‚¯ã‚¹ãƒãƒ£ã®ã‚µãƒ–ãƒªã‚½ãƒ¼ã‚¹ 1 ã¤ã¶ã‚“ã®ã€ãƒãƒƒãƒ•ã‚¡ä¸Šã§ã®ä¸¦ã³ï¼ˆã‚³ãƒ”ãƒ¼ç”¨ï¼‰
+/// @note  è¡Œã®é–“éš”ã®æ±ºã¾ã‚Šã¯ API ã”ã¨ã«é•ã†ï¼ˆD3D12 ã¯ 256 ãƒã‚¤ãƒˆå¢ƒç•Œï¼‰ã®ã§ã€
+///        è‡ªåˆ†ã§è¨ˆç®—ã›ãš IRHIDevice::GetCopyableFootprints ã«æ±‚ã‚ã•ã›ã‚‹
+struct RHISubresourceFootprint
+{
+	uint64_t offset = 0;	// ãƒãƒƒãƒ•ã‚¡å…ˆé ­ã‹ã‚‰ã®ä½ç½®
+	uint32_t rowPitch = 0;	// 1 è¡Œã®é–“éš”ï¼ˆãƒã‚¤ãƒˆï¼‰ã€‚BC å½¢å¼ã¯ 4x4 ãƒ–ãƒ­ãƒƒã‚¯ 1 åˆ—ãŒ 1 è¡Œ
+	uint32_t rowSize = 0;	// 1 è¡Œã®å®Ÿãƒ‡ãƒ¼ã‚¿ã®ãƒã‚¤ãƒˆæ•°ï¼ˆrowPitch ä»¥ä¸‹ï¼‰
+	uint32_t rowCount = 0;	// è¡Œæ•°ï¼ˆBC å½¢å¼ã¯ãƒ–ãƒ­ãƒƒã‚¯ã®è¡Œæ•°ï¼‰
+	uint32_t width = 0;
+	uint32_t height = 0;
+	uint32_t depth = 1;
+};
+
+/// @brief CPU å´ã®ç”»åƒãƒ‡ãƒ¼ã‚¿ 1 ã‚µãƒ–ãƒªã‚½ãƒ¼ã‚¹ã¶ã‚“ï¼ˆDirectX::Image ã¨åŒã˜ä¸¦ã³ï¼‰
+struct RHISubresourceData
+{
+	const void* data = nullptr;
+	uint64_t rowPitch = 0;		// 1 è¡Œã®ãƒã‚¤ãƒˆæ•°
+	uint64_t slicePitch = 0;	// 1 æšï¼ˆ3D ã¯ 1 ã‚¹ãƒ©ã‚¤ã‚¹ï¼‰ã®ãƒã‚¤ãƒˆæ•°
+};
+
+/// @brief ã‚µãƒ–ãƒªã‚½ãƒ¼ã‚¹ç•ªå· = mip + é…åˆ—ç•ªå· Ã— mip æ•°ï¼ˆD3D12 ã¨åŒã˜æ•°ãˆæ–¹ã€‚Cube ã¯é…åˆ— 6 æšï¼‰
+constexpr uint32_t RHISubresourceIndex(uint32_t mip, uint32_t arraySlice, uint32_t mipLevels) noexcept
+{
+	return mip + arraySlice * mipLevels;
+}
+
+/// @brief ãƒ‘ã‚¤ãƒ—ãƒ©ã‚¤ãƒ³ãƒ¬ã‚¤ã‚¢ã‚¦ãƒˆ
 enum class ERHIShaderStage : uint8_t
 {
 	None = 0,
@@ -318,7 +347,7 @@ enum class ERHIAddressMode : uint8_t
 	Border,
 };
 
-/// @brief Vulkan‚ÍŠg’£‚È‚µ‚¾‚ÆŒÅ’è 3 F‚Ì‚İ (D3D12‚Ìstatic sampler‚Æ“¯‚¶§–ñ)
+/// @brief Vulkanã¯æ‹¡å¼µãªã—ã ã¨å›ºå®š 3 è‰²ã®ã¿ (D3D12ã®static samplerã¨åŒã˜åˆ¶ç´„)
 enum class ERHIBorderColor : uint8_t
 {
 	TransparentBlack,
@@ -326,16 +355,16 @@ enum class ERHIBorderColor : uint8_t
 	OpaqueWhite,
 };
 
-/// @brief Ã“IƒTƒ“ƒvƒ‰[
+/// @brief é™çš„ã‚µãƒ³ãƒ—ãƒ©ãƒ¼
 /// @brief D3D12 : static sampler 
 /// @brief VK : immutable sampler 
 struct ERHIStaticSamplerDesc
 {
 	uint32_t shaderRegister = 0;
 	uint32_t registerSpace = 0;
-	ERHIFilter filter = ERHIFilter::Linear;	// min/mag/mip ‹¤’Ê
-	ERHIAddressMode address = ERHIAddressMode::Wrap;	// U/V/W ‹¤’Ê
-	bool compareEnable = false;	// ƒVƒƒƒhƒE—p”äŠrƒTƒ“ƒvƒ‰[
+	ERHIFilter filter = ERHIFilter::Linear;	// min/mag/mip å…±é€š
+	ERHIAddressMode address = ERHIAddressMode::Wrap;	// U/V/W å…±é€š
+	bool compareEnable = false;	// ã‚·ãƒ£ãƒ‰ã‚¦ç”¨æ¯”è¼ƒã‚µãƒ³ãƒ—ãƒ©ãƒ¼
 	ERHICompareFunc compareFunc = ERHICompareFunc::LessEqual;
 	ERHIBorderColor borderColor = ERHIBorderColor::OpaqueWhite;
 	uint32_t maxAnisotropy = 1;
@@ -349,28 +378,28 @@ enum class ERHIBindingType : uint8_t
 	TextureTable,
 };
 
-/// @brief ƒŒƒCƒAƒEƒg‚Ì 1 ƒXƒƒbƒg (=D3D12 ‚Ìƒ‹[ƒgƒpƒ‰ƒ[ƒ^ˆêŒÂ•ª)
+/// @brief ãƒ¬ã‚¤ã‚¢ã‚¦ãƒˆã® 1 ã‚¹ãƒ­ãƒƒãƒˆ (=D3D12 ã®ãƒ«ãƒ¼ãƒˆãƒ‘ãƒ©ãƒ¡ãƒ¼ã‚¿ä¸€å€‹åˆ†)
 struct RHIBindingSlot
 {
 	ERHIBindingType type = ERHIBindingType::ConstantBuffer;
 	uint32_t shaderRegister = 0;
-	uint32_t registerSpace = 0;// HLSL‚Ì b# / t#‚Ì”Ô†‚ğ‚»‚Ì‚Ü‚Ü•`‚­
-	uint32_t count = 1;	// StructuredBuffer / TextureTable ‚Ì”z—ñ”
+	uint32_t registerSpace = 0;// HLSLã® b# / t#ã®ç•ªå·ã‚’ãã®ã¾ã¾æã
+	uint32_t count = 1;	// StructuredBuffer / TextureTable ã®é…åˆ—æ•°
 	ERHIShaderStage visibility = ERHIShaderStage::All;
 };
 
-/// @brief ƒ‹[ƒgƒVƒOƒlƒ`ƒƒ[ / VkPipelineLayout ‘Š“–
+/// @brief ãƒ«ãƒ¼ãƒˆã‚·ã‚°ãƒãƒãƒ£ãƒ¼ / VkPipelineLayout ç›¸å½“
 struct RHIPipelineLayoutDesc
 {
-	std::vector<RHIBindingSlot> slots;	// “Y‚¦š = ƒRƒ}ƒ“ƒhƒŠƒXƒg‚Å Set‚·‚éSlot”Ô†
+	std::vector<RHIBindingSlot> slots;	// æ·»ãˆå­— = ã‚³ãƒãƒ³ãƒ‰ãƒªã‚¹ãƒˆã§ Setã™ã‚‹Slotç•ªå·
 	std::vector<ERHIStaticSamplerDesc> staticSamplers;
 	const char* debugName = nullptr;
 };
 
-/// @brief ƒRƒ“ƒpƒCƒ‹Ï‚İƒVƒF[ƒ_[
+/// @brief ã‚³ãƒ³ãƒ‘ã‚¤ãƒ«æ¸ˆã¿ã‚·ã‚§ãƒ¼ãƒ€ãƒ¼
 /// @brief D3D12 : DXBC/DXIL
 /// @brief Vulkan : SPIR-V(DXC -spirv)
-/// @brief HLSL -> ƒoƒCƒg—ñ‚ÌƒRƒ“ƒpƒCƒ‹‚Í ShaderLibrary ‚Ìd–‚ÅRHI‚ÍƒoƒCƒg—ñ‚ğó‚¯æ‚é‚¾‚¯
+/// @brief HLSL -> ãƒã‚¤ãƒˆåˆ—ã®ã‚³ãƒ³ãƒ‘ã‚¤ãƒ«ã¯ ShaderLibrary ã®ä»•äº‹ã§RHIã¯ãƒã‚¤ãƒˆåˆ—ã‚’å—ã‘å–ã‚‹ã ã‘
 struct RHIShaderByteCode
 {
 	const void* data = nullptr;
@@ -383,18 +412,18 @@ struct RHIShaderByteCode
 	}
 };
 
-/// @brief ’¸“_‘®« 1 ŒÂ
+/// @brief é ‚ç‚¹å±æ€§ 1 å€‹
 struct RHIVertexAttribute
 {
-	const char* semanticName = nullptr; //DX—p
-	uint32_t semanticIndex = 0;	//DX—p
-	ERHIFormat fomrat = ERHIFormat::Unknown;
-	uint32_t bufferslot = 0;
+	const char* semanticName = nullptr; //DXç”¨
+	uint32_t semanticIndex = 0;	//DXç”¨
+	ERHIFormat format = ERHIFormat::Unknown;
+	uint32_t bufferSlot = 0;
 	uint32_t offset = 0;
 };
 
-/// @brief ’¸“_ƒoƒbƒtƒ@ 1 –{‚Ô‚ñ‚ÌƒŒƒCƒAƒEƒg]
-/// @brief vulkan‚ÍƒXƒgƒ‰ƒCƒh‚ğ PSO ‚Å—v‹‚·‚é‚Ì‚Å‚±‚±‚Å‘Ò‚Â
+/// @brief é ‚ç‚¹ãƒãƒƒãƒ•ã‚¡ 1 æœ¬ã¶ã‚“ã®ãƒ¬ã‚¤ã‚¢ã‚¦ãƒˆ]
+/// @brief vulkanã¯ã‚¹ãƒˆãƒ©ã‚¤ãƒ‰ã‚’ PSO ã§è¦æ±‚ã™ã‚‹ã®ã§ã“ã“ã§å¾…ã¤
 struct RHIVertexBufferLayout
 {
 	uint32_t stride = 0;
@@ -423,14 +452,14 @@ struct RHIRasterizerDesc
 	int32_t depthBias = 0;
 	float depthBiasClamp = 0.0f;
 	float slopeScaledDepthBias = 0.0f;
-	bool depthClipEnable = true;	// false‚Í VK : depthClamp‹@”\‚ª•K—v
+	bool depthClipEnable = true;	// falseã¯ VK : depthClampæ©Ÿèƒ½ãŒå¿…è¦
 };
 
 struct RHIDepthStencilDesc
 {
 	bool depthTestEnable = true;
 	bool depthWriteEnable = true;
-	// CD3DX12_DEPTH_STENCIL_DESC(D3D12_DEFAULT)“¯“™
+	// CD3DX12_DEPTH_STENCIL_DESC(D3D12_DEFAULT)åŒç­‰
 	ERHICompareFunc depthFunc = ERHICompareFunc::Less;
 };
 
@@ -479,7 +508,7 @@ struct RHIBlendDesc
 	ERHIBlendOp alphaOp = ERHIBlendOp::Add;
 	ERHIColorWriteMask writeMask = ERHIColorWriteMask::All;
 
-	/// @brief ”¼“§–¾(SrcAlpha + InvSrcAlpha) “§‰ß‡¬
+	/// @brief åŠé€æ˜(SrcAlpha + InvSrcAlpha) é€éåˆæˆ
 	static RHIBlendDesc AlphaBlend() noexcept
 	{
 		RHIBlendDesc d;
@@ -489,7 +518,7 @@ struct RHIBlendDesc
 		return d;
 	}
 
-	/// @brief ‰ÁZ (ƒr[ƒ€/ƒ{ƒŠƒ…[ƒ€/ƒuƒ‹[ƒ€‡¬)
+	/// @brief åŠ ç®— (ãƒ“ãƒ¼ãƒ /ãƒœãƒªãƒ¥ãƒ¼ãƒ /ãƒ–ãƒ«ãƒ¼ãƒ åˆæˆ)
 	static RHIBlendDesc Additive() noexcept
 	{
 		RHIBlendDesc d;
@@ -502,10 +531,10 @@ struct RHIBlendDesc
 
 static constexpr uint32_t RHI_MAX_RENDER_TARGETS = 8;
 
-/// @brief ƒOƒ‰ƒtƒBƒbƒNƒXPSo¶¬î•ñ
+/// @brief ã‚°ãƒ©ãƒ•ã‚£ãƒƒã‚¯ã‚¹PSoç”Ÿæˆæƒ…å ±
 struct RHIGraphicsPipelineDesc
 {
-	IRHIPipelineLayout* layout = nullptr;
+	RHIPipelineLayoutRef layout;	// PSO ãŒæŒã¤ã®ã§ã€ä½œã£ãŸå¾Œã«æ‰‹æ”¾ã—ã¦ã‚ˆã„
 
 	RHIShaderByteCode vs;
 	RHIShaderByteCode ps;
@@ -518,15 +547,15 @@ struct RHIGraphicsPipelineDesc
 	RHIDepthStencilDesc depthStencil{};
 	RHIBlendDesc blend[RHI_MAX_RENDER_TARGETS]{};
 
-	uint32_t numRenderTarges = 1;
+	uint32_t numRenderTargets = 1;
 	ERHIFormat rtvFormat[RHI_MAX_RENDER_TARGETS]{ ERHIFormat::R8G8B8A8_UNORM };
-	ERHIFormat dsvFormat = ERHIFormat::D32_FLOAT;	//[“x‚È‚µ‚ÍUnknown
+	ERHIFormat dsvFormat = ERHIFormat::D32_FLOAT;	//æ·±åº¦ãªã—ã¯Unknown
 	uint32_t sampleCount = 1;
 	const char* debugName = nullptr;
 };
 
-/// @brief D3D12‚Æ“¯‚¶¶ãŒ´“_ y ‰ºŒü‚«‚Åw’è‚·‚é
-/// @brief Vulkan ƒoƒbƒNƒGƒ“ƒh‚Í { y + height, -height } ‚É•ÏŠ·‚µ‚Ä“n‚·(•‰‚Ì‚‚³BVK 1.1‚Å•W€)
+/// @brief D3D12ã¨åŒã˜å·¦ä¸ŠåŸç‚¹ y ä¸‹å‘ãã§æŒ‡å®šã™ã‚‹
+/// @brief Vulkan ãƒãƒƒã‚¯ã‚¨ãƒ³ãƒ‰ã¯ { y + height, -height } ã«å¤‰æ›ã—ã¦æ¸¡ã™(è² ã®é«˜ã•ã€‚VK 1.1ã§æ¨™æº–)
 struct RHIViewport
 {
 	float x = 0.0f;
@@ -557,7 +586,7 @@ struct RHIDeviceCaps
 {
 	std::string adapterName;
 	bool meshShader = false;
-	uint32_t constantBufferAlignment = 256; // DX12‚Í 256ŒÅ’è
+	uint32_t constantBufferAlignment = 256; // DX12ã¯ 256å›ºå®š
 	uint32_t maxTextureSize2D = 0;
 };
 
@@ -568,7 +597,7 @@ struct RHISwapChainDesc
 	uint32_t height = 0;
 	uint32_t bufferCount = 0;
 
-	/// @brief Šó–]ƒtƒH[ƒ}ƒbƒgB’Ê‚³‚È‚¢ŠÂ‹«‚Å‚Í‹ß‚¢‚à‚Ì‚ª‘I‚Î‚ê‚é‚Ì‚Å
+	/// @brief å¸Œæœ›ãƒ•ã‚©ãƒ¼ãƒãƒƒãƒˆã€‚é€šã•ãªã„ç’°å¢ƒã§ã¯è¿‘ã„ã‚‚ã®ãŒé¸ã°ã‚Œã‚‹ã®ã§
 	ERHIFormat format = ERHIFormat::R8G8B8A8_UNORM;
 	bool vSync = true;
 };

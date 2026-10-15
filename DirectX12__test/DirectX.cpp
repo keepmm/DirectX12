@@ -13,6 +13,7 @@
 #include <d3dcompiler.h>
 
 #include "ThrowIfFailed.hpp"
+bool RunRHISmokeTest();	// RHI/RHISmokeTest.cpp（確認が済んだら消す）
 
 namespace
 {
@@ -380,6 +381,8 @@ DirectXApp::DirectXApp(HWND hWnd, int Window_Width, int Window_Height) :
 	CreatePipelineStateObject();
 
 	m_ShadowMap.Init();
+
+	RunRHISmokeTest();	// RHI の動作確認（確認が済んだら消す）
 
 	return;
 }
