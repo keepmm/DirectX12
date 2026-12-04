@@ -365,6 +365,7 @@ bool SceneSerializer::LoadFromString(Scene& scene, const std::string& data)
                 MeshComponent meshComp{};
                 meshComp.FilePath = ReadAssetRef(meshJson, "filePath");
                 meshComp.scale = meshJson.value("scale", 1.0f);
+                meshComp.visible = meshJson.value("visible", true);    // 無い古いシーンは表示
                 world.AddComponent<MeshComponent>(entity, meshComp);   // FilePathだけ先に確保
 
                 if (IsPrimitivePath(meshComp.FilePath))
@@ -506,6 +507,7 @@ nlohmann::json SceneSerializer::SaveEntity(World& world, Entity entity)
         const auto& meshComp = world.GetComponent<MeshComponent>(entity);
         WriteAssetRef(entry["mesh"], "filePath", meshComp.FilePath);
         entry["mesh"]["scale"] = meshComp.scale;
+        entry["mesh"]["visible"] = meshComp.visible;
     }
 
     if (world.HasComponent<AnimatorComponent>(entity))

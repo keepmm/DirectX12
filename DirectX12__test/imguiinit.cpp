@@ -22,6 +22,12 @@ bool IMGUI::s_Initialized = false;
 // Shift-JIS文字列をUTF-8に変換するヘルパー関数
 static std::string ShiftJIStoUTF8(const std::string& sjis)
 {
+	// /utf-8 でビルドしているとリテラルは最初から UTF-8。
+	// それを CP932 として読み直すと二重変換で「繧」「縺」のように化ける。
+	// MB_ERR_INVALID_CHARS 付きで UTF-8 として読めたら、変換せずそのまま返す
+	if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, sjis.c_str(), -1, nullptr, 0) != 0)
+		return sjis;
+
 	// Shift-JISからワイド文字（UTF-16）に変換
 	int wideSize = MultiByteToWideChar(CP_ACP, 0, sjis.c_str(), -1, nullptr, 0);
 	if (wideSize == 0) return sjis;

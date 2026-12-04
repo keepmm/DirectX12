@@ -63,6 +63,9 @@ CR_EXPORT int cr_main(cr_plugin* ctx, cr_op operation)
 		GameAPI::g_AddForce = host->addForce;
 		GameAPI::g_SetVelocity = host->setVelocity;
 		GameAPI::g_GetVelocity = host->getVelocity;
+		GameAPI::g_CloneEntity = host->cloneEntity;
+		GameAPI::g_SetMesh = host->setMesh;
+		GameAPI::g_SpawnGpuParticles = host->spawnGpuParticles;
 
 		break;
 	case CR_STEP:
@@ -74,21 +77,18 @@ CR_EXPORT int cr_main(cr_plugin* ctx, cr_op operation)
 						sc.behaviors.clear();
 						for (auto& name : sc.scriptNames) BuildOne(host->world, e, sc, name);
 					}
-					for (size_t i = 0; i < sc.behaviors.size(); ++i)
+					// インスペクタの値を流し込むのは、編集中と、再生中にインスペクタで触ったときだけ。
+					// 再生中に毎フレーム流すと、スクリプトが自分で変えた値が次のフレームで元に戻る
+					if (!host->isPlaing || sc.valuesDirty)
 					{
-						sc.behaviors[i]->ApplyValues(sc.values[sc.scriptNames[i]]); // exe値を反映
-						if (host->isPlaing)
-						{
-							try
-							{
-								sc.behaviors[i]->OnUpdate(host->deltaTime);
-							}
-							catch (const std::exception& e)
-							{
-								OutputDebugStringA(("[Script] 例外: " + std::string(e.what()) + "\n").c_str());
-							}
-						}
+						for (size_t i = 0; i < sc.behaviors.size(); ++i)
+							sc.behaviors[i]->ApplyValues(sc.values[sc.scriptNames[i]]);
+						sc.valuesDirty = false;
 					}
+
+					// OnUpdate はここでは呼ばない。RuntimeScene の ScriptSystem::Update が
+					// OnStart / Invoke / enabled を見たうえで呼ぶ。ここでも呼ぶと1フレームに2回動き、
+					// GetKeyDown が2回効いたり、移動やタイマーが2倍速になったりする
 				});
 		break;
 	case CR_UNLOAD:

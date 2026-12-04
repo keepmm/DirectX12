@@ -215,12 +215,13 @@ void Engine::Run()
 			ImGuiIO& io = ImGui::GetIO();
 			INPUT->SetImGuiCapture(io.WantCaptureKeyboard, io.WantCaptureMouse, io.WantTextInput);
 
-			// ESC でポーズ切り替え。
+			// F6 でポーズ切り替え(エディタでは上の Pause ボタンでも可)。
+			// ESC はゲーム側で使いたい(メニューを閉じる・カーソルを放す)ので、ここでは見ない。
 			// ポーズ中はスクリプトが止まる(RuntimeScene::Update が呼ばれない)ので、
 			// スクリプト側では自力で復帰できない。エンジン側で拾う必要がある
 			{
 				const EngineMode mode = PLAY.GetCurrentMode();
-				if (mode != EngineMode::EDITOR && INPUT->GetKeyDown(VK_ESCAPE))
+				if (mode != EngineMode::EDITOR && INPUT->GetKeyDown(VK_F6))
 				{
 					PLAY.SetMode(mode == EngineMode::PAUSE
 						? EngineMode::Play : EngineMode::PAUSE);
@@ -348,9 +349,12 @@ void Engine::Terminate()
 		m_RenderThread.join();		// 完全に停止するまで待つ
 	}
 #endif
-	ScriptHost::Close();
 	APP->WaitForGPUIdle();
+	// シーン(ワールド)はスクリプトの DLL を閉じる前に壊す。
+	// スクリプトから先に追加されたコンポーネントの入れ物は、後始末のコードが DLL の中にあるので、
+	// DLL を閉じてからワールドを壊すと、もう無いコードを呼んで落ちる
 	OnShutDown();
+	ScriptHost::Close();
 	IMGUI::Release();
 	LOG->ShutDown();
 	DestroyWindow(m_hWnd);

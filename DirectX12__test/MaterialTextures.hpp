@@ -51,6 +51,9 @@ struct TextureSlot
 	ComPtr<ID3D12Resource> upload;
 	D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint = {};
 	bool pending = false;	// アップロードバッファ → テクスチャのコピー待ち
+	// 一度でもコピー済みなら、テクスチャはシェーダー読み取り状態にいる。
+	// 作り直さずに中身だけ書き換えるとき、Flush でコピー先状態へ戻すのに使う
+	bool uploaded = false;
 	bool valid   = false;	// 有効なテクスチャが入っているか(シェーダーのフラグに使う)
 };
 

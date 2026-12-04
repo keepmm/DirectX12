@@ -114,29 +114,33 @@ inline void ComputePalette(
 	MmdPhysics* physics = nullptr,float dt = 0.0f,
 	KawaiiPhysics* kawaii = nullptr,
 	const KawaiiPhysicsSettings* kawaiiSettings = nullptr,
-	const float4x4* entityWorld = nullptr)
+	const float4x4* entityWorld = nullptr,
+	const AnimationClip* blendFrom = nullptr, float blendFromTime = 0.0f, float blendWeight = 1.0f,
+	std::vector<float4x4>* outNodeGlobals = nullptr)
 {
 	using namespace DirectX;
 
-	// チャンネル名 -> チャンネル
-	auto findChannel = [&](const std::string& name) -> const BoneAnimationChannel*
+	// 再生位置。ループはクリップを進める側(AnimatorSystem)で巻き戻しているので、ここでは範囲に収めるだけ。
+	// fmodf にすると、ループしないクリップが終わった瞬間(time == duration)に先頭の姿勢へ戻ってしまう
+	auto clampTime = [](const AnimationClip& c, float t)
 		{
-			for (auto& c : clip.channels) if (c.boneName == name) return &c;
-			return nullptr;
+			if (c.duration <= 1e-6f) return 0.0f;
+			if (t >= c.duration) return c.duration;
+			return t < 0.0f ? fmodf(t, c.duration) + c.duration : t;
 		};
-
-	// ループ位置。ボーンごとに毎回 fmodf していたのをここで1回だけ求める
-	const float sampleTime = (clip.duration > 1e-6f) ? fmodf(time, clip.duration) : 0.0f;
+	const float sampleTime = clampTime(clip, time);
+	const float blendSampleTime = blendFrom ? clampTime(*blendFrom, blendFromTime) : 0.0f;
+	// 切り替え元の重みが残っている間だけ、2つのクリップを混ぜる
+	const bool blending = blendFrom != nullptr && blendWeight < 1.0f;
 
 	// キーフレーム補間
 	// キーは時刻昇順なので二分探索する(先頭からの線形走査だと
 	// 長いVMDでボーン数×キー数になり、ここだけで数十msかかる)
-	auto sample = [&](const BoneAnimationChannel& ch) -> KeyFrame
+	auto sample = [&](const BoneAnimationChannel& ch, float t) -> KeyFrame
 		{
 			const auto& ks = ch.keyFrames;
 			if (ks.size() == 1) return ks[0];
 
-			const float t = sampleTime;
 			if (t >= ks.back().time) return ks.back();
 
 			const auto it = std::upper_bound(ks.begin(), ks.end(), t,
@@ -158,46 +162,74 @@ inline void ComputePalette(
 	// 毎フレーム確保し直すとボーン数ぶんの malloc/free がフレームごとに走るので使い回す
 	// (thread_local なので ThreadPool から呼ばれても衝突しない)
 	thread_local std::vector<XMMATRIX> local, global;
-	thread_local std::vector<XMVECTOR> boneRot, boneTrans;
-	thread_local std::vector<const BoneAnimationChannel*> nodeChannel;
+	thread_local std::vector<XMVECTOR> boneRot, boneTrans, boneScale;
+	thread_local std::vector<const BoneAnimationChannel*> nodeChannel, blendChannel;
 
 	local.assign(nodeCount, XMMATRIX{});
 	global.assign(nodeCount, XMMATRIX{});
 	boneRot.assign(nodeCount, XMVECTOR{});
 	boneTrans.assign(nodeCount, XMVECTOR{});
+	boneScale.assign(nodeCount, XMVECTOR{});
 	nodeChannel.assign(nodeCount, nullptr);
+	blendChannel.assign(nodeCount, nullptr);
 	for (const auto& ch : clip.channels)
 	{
 		auto it = skel.nameToIndex.find(ch.boneName);
 		if (it != skel.nameToIndex.end()) nodeChannel[it->second] = &ch;
 	}
-
-	// FK ローカル回転 / 移動を計算
-	for (size_t i = 0; i < nodeCount; ++i)
+	if (blending)
 	{
-		const BoneNode& node = skel.nodes[i];
-		const BoneAnimationChannel* ch = nodeChannel[i];
-		if (ch && !ch->keyFrames.empty())
+		for (const auto& ch : blendFrom->channels)
 		{
-			KeyFrame kf = sample(*ch);
-			boneRot[i] = XMQuaternionNormalize(XMLoadFloat4(&kf.rotation));
-			boneTrans[i] = XMVectorSet(kf.position.x, kf.position.y, kf.position.z, 0.0f);
-		}
-		else
-		{
-			// バインド姿勢。FBX はノードに軸の補正回転(Z 上 → Y 上)が入っているので、
-			// 回転も取り出す。PMX のローカルは平行移動だけなので結果は変わらない
-			XMMATRIX m = XMLoadFloat4x4(&node.localTransform);
-			XMVECTOR s, q, t;
-			boneRot[i] = XMMatrixDecompose(&s, &q, &t, m) ? q : XMQuaternionIdentity();
-			boneTrans[i] = m.r[3];	// 平行移動成分
+			auto it = skel.nameToIndex.find(ch.boneName);
+			if (it != skel.nameToIndex.end()) blendChannel[it->second] = &ch;
 		}
 	}
 
-	// FK ローカル行列を計算
+	// 1つのノードの姿勢(回転・移動・拡大縮小)。キーが無いノードはバインド姿勢のまま。
+	// FBX はノードに軸の補正回転(Z 上 → Y 上)と単位の拡大縮小(Blender の 100 倍など)が入っている。
+	// 拡大縮小を捨てると、オフセット行列(拡大縮小込みで作られている)と食い違い、
+	// アーマチュアに 100 倍が入っているモデルは頂点が明後日の方向へ飛ぶ。
+	// PMX のローカルは平行移動だけなので、回転と拡大縮小を取り出しても結果は変わらない
+	auto nodePose = [&](size_t i, const BoneAnimationChannel* ch, float t,
+		XMVECTOR& rot, XMVECTOR& trans, XMVECTOR& scale)
+		{
+			if (ch && !ch->keyFrames.empty())
+			{
+				const KeyFrame kf = sample(*ch, t);
+				rot = XMQuaternionNormalize(XMLoadFloat4(&kf.rotation));
+				trans = XMVectorSet(kf.position.x, kf.position.y, kf.position.z, 0.0f);
+				scale = XMLoadFloat3(&kf.scale);
+				return;
+			}
+			const XMMATRIX m = XMLoadFloat4x4(&skel.nodes[i].localTransform);
+			XMVECTOR s, q, tr;
+			if (XMMatrixDecompose(&s, &q, &tr, m)) { rot = q; scale = s; }
+			else { rot = XMQuaternionIdentity(); scale = XMVectorSplatOne(); }
+			trans = m.r[3];	// 平行移動成分
+		};
+
+	// FK ローカル回転 / 移動 / 拡大縮小を計算
+	for (size_t i = 0; i < nodeCount; ++i)
+	{
+		nodePose(i, nodeChannel[i], sampleTime, boneRot[i], boneTrans[i], boneScale[i]);
+		if (blending)
+		{
+			// 切り替え元の姿勢から今のクリップへ寄せていく(クロスフェード)。
+			// 行列ではなく回転・移動・拡大縮小ごとに混ぜないと、途中で体が縮んだり歪んだりする
+			XMVECTOR r0, t0, s0;
+			nodePose(i, blendChannel[i], blendSampleTime, r0, t0, s0);
+			boneRot[i] = XMQuaternionNormalize(XMQuaternionSlerp(r0, boneRot[i], blendWeight));
+			boneTrans[i] = XMVectorLerp(t0, boneTrans[i], blendWeight);
+			boneScale[i] = XMVectorLerp(s0, boneScale[i], blendWeight);
+		}
+	}
+
+	// FK ローカル行列を計算(拡大縮小 → 回転 → 移動の順。DirectXMath は行ベクトルなので左から掛ける)
 	auto buildlocal = [&](size_t i)
 		{
-			local[i] = XMMatrixRotationQuaternion(boneRot[i]);
+			local[i] = XMMatrixScalingFromVector(boneScale[i]);
+			local[i] = XMMatrixMultiply(local[i], XMMatrixRotationQuaternion(boneRot[i]));
 			local[i] = XMMatrixMultiply(local[i], XMMatrixTranslationFromVector(boneTrans[i]));
 		};
 	for (size_t i = 0; i < nodeCount; ++i)
@@ -215,7 +247,7 @@ inline void ComputePalette(
 		};
 	ComputeGlobal();
 
-	// CCD IK
+	// CCD IK & ボーンの継承（付与親）
 	{
 		static bool logged = false;
 		if (!logged) {
@@ -232,170 +264,237 @@ inline void ComputePalette(
 			}
 		}
 	}
+
+	// IK リンクとして回転させられるボーン（左足・右足など）と、それに依存する付与ボーンを印付けする。
+	// ・腰キャンセル等の付与（付与親が IK リンクでない）は足 IK より前に適用する必要がある。
+	// ・足D（付与親 = 足）等の付与は足 IK の結果をコピーするため、足 IK の後に適用する必要がある。
+	// ・足補助IK（短パンの裾追従など、足D の子にある補助 IK）は足D の付与が終わった後に解く必要がある。
+	thread_local std::vector<uint8_t> isIkLink, isPostIkAppend;
+	isIkLink.assign(nodeCount, 0);
 	for (const auto& ik : skel.iks)
 	{
-		// IKのボーンとターゲットが有効でなければスキップ
-		if (ik.boneIndex < 0 || ik.targetIndex < 0) continue;
-
-		// FKベイクモーション対策
-		const BoneAnimationChannel* ikCh = nodeChannel[ik.boneIndex];
-		if (!ikCh || ikCh->keyFrames.size() <= 1) continue;
-
-		// このIKで再計算が必要なボーン列を構築する。
-		// 反復しても中身は変わらないので、ループの外で1回だけ作る
-		// (中に置くと loopCount×IK数ぶん vector の確保と階層の歩き直しが走る)
-		thread_local std::vector<int> ikChains, linkBones;
-		ikChains.clear();
-		linkBones.clear();
-
 		for (const auto& lk : ik.links)
 		{
-			if (lk.boneIndex >= 0)
-				linkBones.push_back(lk.boneIndex);
-		}
-		{
-			int remaining = (int)linkBones.size();
-			int cur = ik.targetIndex;
-			while (cur >= 0)
-			{
-				ikChains.push_back(cur);
-				for (int lb : linkBones)
-					if (lb == cur)
-					{
-						--remaining; break;
-					}
-				if (remaining <= 0) break;
-				cur = skel.nodes[cur].parentIndex;
-			}
-			std::reverse(ikChains.begin(), ikChains.end());	//親 -> 子順
-		}
-
-		auto ComputeChain = [&]()
-			{
-				for (int c : ikChains)
-				{
-					int p = skel.nodes[c].parentIndex;
-					global[c] = (p >= 0) ? local[c] * global[p] : local[c];
-				}
-			};
-
-		// IKの反復回数だけループ
-		for (int loop = 0; loop < ik.loopCount; ++loop)
-		{
-			for (const auto& link : ik.links)
-			{
-				// リンクボーンが有効でなければスキップ
-				const int li = link.boneIndex;
-				if (li < 0) continue;
-
-				const XMVECTOR targetPos = global[ik.boneIndex].r[3];
-				// IKターゲットボーン(左足首など)の位置 = 現在のエフェクタ点 (Effector)
-				const XMVECTOR effPos = global[ik.targetIndex].r[3];
-				if (XMVectorGetX(XMVector3LengthSq(XMVectorSubtract(effPos, targetPos))) < 1e-6f) break;	// エフェクタが目標に到達したら終了
-
-				const XMMATRIX invG = XMMatrixInverse(nullptr, global[li]);
-				//XMVECTOR linkPosLocal = XMVector3TransformCoord(global[li].r[3], invG); 
-				XMVECTOR effPosLocal = XMVector3TransformCoord(effPos, invG);
-				XMVECTOR targetPosLocal = XMVector3TransformCoord(targetPos, invG);
-				XMVECTOR linkPosLocal = XMVectorSet(0.0f, 0.0f, 0.0f, 1.0f);	// リンクボーンのローカル座標系では原点がリンクボーンの位置
-
-				XMVECTOR le = XMVector3Normalize(XMVectorSubtract(effPosLocal, linkPosLocal));
-				XMVECTOR lt = XMVector3Normalize(XMVectorSubtract(targetPosLocal, linkPosLocal));
-
-				// 正規化
-				float dot = std::clamp(XMVectorGetX(XMVector3Dot(le, lt)), -1.0f, 1.0f);
-				float angle = acosf(dot);
-				if (angle < 1e-6f) continue;	// 角度が小さすぎる場合はスキップ
-				angle = std::min(angle, ik.limitAngle);	// 制限角を適用
-
-				// 回転軸を計算
-				XMVECTOR axis = XMVector3Cross(le, lt);
-				if (XMVectorGetX(XMVector3LengthSq(axis)) < 1e-8f) continue;	// 回転軸が小さすぎる場合はスキップ)
-				axis = XMVector3Normalize(axis);
-
-				// 回転をリンクボーンに適用
-				XMVECTOR rot = XMQuaternionRotationAxis(axis, angle);
-				boneRot[li] = XMQuaternionNormalize(XMQuaternionMultiply(boneRot[li], rot));
-
-				//// ひざ等の角度制限
-				if (link.hasLimit)
-				{
-					// // 回転をオイラー角に変換
-					XMFLOAT4 q;
-					XMStoreFloat4(&q, boneRot[li]);
-
-					float pitch = asinf(std::clamp(2.0f * (q.w * q.x - q.y * q.z), -1.0f, 1.0f));	// X軸回転
-					float yaw = atan2f(2.0f * (q.w * q.y + q.x * q.z), 1.0f - 2.0f * (q.x * q.x + q.y * q.y));
-					float roll = atan2f(2.0f * (q.w * q.z + q.x * q.y), 1.0f - 2.0f * (q.z * q.z + q.x * q.x));
-
-					if (link.lowerLimit.y > -1e-5f && link.upperLimit.y < 1e-5f &&
-						link.lowerLimit.z > -1e-5f && link.upperLimit.z < 1e-5f)
-					{
-						// 現在のボーンのローカル回転からX軸回転量だけを抽出
-						float pitch = 2.0f * atan2f(q.x, q.w);
-						pitch = std::clamp(pitch, link.lowerLimit.x, link.upperLimit.x);
-
-						// X軸のみのクォータニオンとして再構成
-						boneRot[li] = XMQuaternionRotationAxis(XMVectorSet(1, 0, 0, 0), pitch);
-					}
-					else
-					{
-						float pitch = asinf(std::clamp(2.0f * (q.w * q.x - q.y * q.z), -1.0f, 1.0f));
-						float yaw = atan2f(2.0f * (q.w * q.y + q.x * q.z), 1.0f - 2.0f * (q.x * q.x + q.y * q.y));
-						float roll = atan2f(2.0f * (q.w * q.z + q.x * q.y), 1.0f - 2.0f * (q.z * q.z + q.x * q.x));
-
-						pitch = std::clamp(pitch, link.lowerLimit.x, link.upperLimit.x);
-						yaw = std::clamp(yaw, link.lowerLimit.y, link.upperLimit.y);
-						roll = std::clamp(roll, link.lowerLimit.z, link.upperLimit.z);
-
-
-						boneRot[li] = XMQuaternionRotationRollPitchYaw(pitch, yaw, roll);
-					}
-				}
-
-				buildlocal(li);	// ローカル行列を更新
-				ComputeChain();	// グローバル行列を更新
-			}
+			if (lk.boneIndex >= 0 && lk.boneIndex < (int)nodeCount)
+				isIkLink[lk.boneIndex] = 1;
 		}
 	}
-
-	// ボーンの継承を適用
+	isPostIkAppend.assign(nodeCount, 0);
 	for (size_t i = 0; i < nodeCount; ++i)
 	{
-		const BoneNode& node = skel.nodes[i];
-		const int sp = node.appendParentIndex;
+		const int sp = skel.nodes[i].appendParentIndex;
+		if (sp >= 0 && sp < (int)nodeCount && (isIkLink[sp] || isPostIkAppend[sp]))
+			isPostIkAppend[i] = 1;
+	}
 
-		// 継承なし
-		if (sp < 0)continue;
-
-		bool changed = false;
-
-		// 回転継承
-		if (node.appendRotation)
+	// postIk == false : 付与親が IK リンクに依存しないボーン（腰キャンセルなど）
+	// postIk == true  : 付与親が IK リンクに依存するボーン（左足D・右足Dなど）
+	auto applyAppendFiltered = [&](bool postIk)
 		{
-			// 付与親のローカルアニメ回転をrateで補間して合成
-			XMVECTOR add = XMQuaternionSlerp(XMQuaternionIdentity(), boneRot[sp], node.appendRate);
-			boneRot[i] = XMQuaternionNormalize(XMQuaternionMultiply(add, boneRot[i]));
-			changed = true;
-		}
+			bool anyChanged = false;
+			for (size_t i = 0; i < nodeCount; ++i)
+			{
+				const BoneNode& node = skel.nodes[i];
+				const int sp = node.appendParentIndex;
+				if (sp < 0 || sp >= (int)nodeCount) continue;
 
-		// 移動継承
-		if (node.appendMove)
-		{
-			// 付与親のローカルアニメ移動をrateで補間して合成
-			XMVECTOR bindSp = XMLoadFloat4x4(&skel.nodes[sp].localTransform).r[3];
-			XMVECTOR deltaT = XMVectorSubtract(boneTrans[sp], bindSp);
-			boneTrans[i] = XMVectorAdd(boneTrans[i], XMVectorScale(deltaT, node.appendRate));
-			changed = true;
-		}
+				const bool depOnIk = (isIkLink[sp] != 0) || (isPostIkAppend[sp] != 0);
+				if (depOnIk != postIk) continue;
 
-		// ローカル行列を更新
-		if (changed)
+				bool changed = false;
+
+				// 回転継承
+				if (node.appendRotation)
+				{
+					XMVECTOR add = XMQuaternionSlerp(XMQuaternionIdentity(), boneRot[sp], node.appendRate);
+					boneRot[i] = XMQuaternionNormalize(XMQuaternionMultiply(add, boneRot[i]));
+					changed = true;
+				}
+
+				// 移動継承
+				if (node.appendMove)
+				{
+					XMVECTOR bindSp = XMLoadFloat4x4(&skel.nodes[sp].localTransform).r[3];
+					XMVECTOR deltaT = XMVectorSubtract(boneTrans[sp], bindSp);
+					boneTrans[i] = XMVectorAdd(boneTrans[i], XMVectorScale(deltaT, node.appendRate));
+					changed = true;
+				}
+
+				if (changed)
+				{
+					buildlocal(i);
+					anyChanged = true;
+				}
+			}
+			if (anyChanged) ComputeGlobal();
+		};
+
+	// IK ボーン（目標点）の親階層に「IK 後に付与されるボーン（右足Dなど）」が含まれるか判定
+	auto dependsOnPostIkAppend = [&](const IkData& ik) -> bool
 		{
-			buildlocal(i);
+			int cur = ik.boneIndex;
+			while (cur >= 0 && cur < (int)nodeCount)
+			{
+				if (isPostIkAppend[cur]) return true;
+				cur = skel.nodes[cur].parentIndex;
+			}
+			return false;
+		};
+
+	// 1本の IK チェーンを解く
+	auto solveIk = [&](const IkData& ik)
+		{
+			if (ik.boneIndex < 0 || ik.targetIndex < 0) return;
+
+			// FKベイクモーション対策：
+			// IKボーンにキーフレームが無く、かつリンクボーン側に直接アニメが入っている場合だけスキップする。
+			// （左足補助IK・服上IK などのモデル内部の補助IKは VMD にチャンネル自体が存在しないため、
+			//   無条件に弾くとズボンや服の裾が脚に追従しなくなる）
+			const BoneAnimationChannel* ikCh = nodeChannel[ik.boneIndex];
+			if (!ikCh || ikCh->keyFrames.size() <= 1)
+			{
+				bool linkAnimated = false;
+				for (const auto& lk : ik.links)
+				{
+					if (lk.boneIndex >= 0 && lk.boneIndex < (int)nodeCount &&
+						nodeChannel[lk.boneIndex] && nodeChannel[lk.boneIndex]->keyFrames.size() > 1)
+					{
+						linkAnimated = true;
+						break;
+					}
+				}
+				if (linkAnimated) return;
+			}
+
+			// このIKで再計算が必要なボーン列を構築する
+			thread_local std::vector<int> ikChains, linkBones;
+			ikChains.clear();
+			linkBones.clear();
+
+			for (const auto& lk : ik.links)
+			{
+				if (lk.boneIndex >= 0)
+					linkBones.push_back(lk.boneIndex);
+			}
+			{
+				int remaining = (int)linkBones.size();
+				int cur = ik.targetIndex;
+				while (cur >= 0)
+				{
+					ikChains.push_back(cur);
+					for (int lb : linkBones)
+						if (lb == cur)
+						{
+							--remaining; break;
+						}
+					if (remaining <= 0) break;
+					cur = skel.nodes[cur].parentIndex;
+				}
+				std::reverse(ikChains.begin(), ikChains.end());	// 親 -> 子順
+			}
+
+			auto ComputeChain = [&]()
+				{
+					for (int c : ikChains)
+					{
+						int p = skel.nodes[c].parentIndex;
+						global[c] = (p >= 0) ? local[c] * global[p] : local[c];
+					}
+				};
+
+			// IKの反復回数だけループ
+			for (int loop = 0; loop < ik.loopCount; ++loop)
+			{
+				for (const auto& link : ik.links)
+				{
+					const int li = link.boneIndex;
+					if (li < 0) continue;
+
+					const XMVECTOR targetPos = global[ik.boneIndex].r[3];
+					const XMVECTOR effPos = global[ik.targetIndex].r[3];
+					if (XMVectorGetX(XMVector3LengthSq(XMVectorSubtract(effPos, targetPos))) < 1e-6f) break;
+
+					const XMMATRIX invG = XMMatrixInverse(nullptr, global[li]);
+					XMVECTOR effPosLocal = XMVector3TransformCoord(effPos, invG);
+					XMVECTOR targetPosLocal = XMVector3TransformCoord(targetPos, invG);
+					XMVECTOR linkPosLocal = XMVectorSet(0.0f, 0.0f, 0.0f, 1.0f);
+
+					XMVECTOR le = XMVector3Normalize(XMVectorSubtract(effPosLocal, linkPosLocal));
+					XMVECTOR lt = XMVector3Normalize(XMVectorSubtract(targetPosLocal, linkPosLocal));
+
+					float dot = std::clamp(XMVectorGetX(XMVector3Dot(le, lt)), -1.0f, 1.0f);
+					float angle = acosf(dot);
+					if (angle < 1e-6f) continue;
+					angle = std::min(angle, ik.limitAngle);
+
+					XMVECTOR axis = XMVector3Cross(le, lt);
+					if (XMVectorGetX(XMVector3LengthSq(axis)) < 1e-8f) continue;
+					axis = XMVector3Normalize(axis);
+
+					XMVECTOR rot = XMQuaternionRotationAxis(axis, angle);
+					boneRot[li] = XMQuaternionNormalize(XMQuaternionMultiply(boneRot[li], rot));
+
+					// ひざ等の角度制限
+					if (link.hasLimit)
+					{
+						XMFLOAT4 q;
+						XMStoreFloat4(&q, boneRot[li]);
+
+						if (link.lowerLimit.y > -1e-5f && link.upperLimit.y < 1e-5f &&
+							link.lowerLimit.z > -1e-5f && link.upperLimit.z < 1e-5f)
+						{
+							// 現在のボーンのローカル回転からX軸回転量だけを抽出
+							float pitch = 2.0f * atan2f(q.x, q.w);
+							pitch = std::clamp(pitch, link.lowerLimit.x, link.upperLimit.x);
+
+							// X軸のみのクォータニオンとして再構成
+							boneRot[li] = XMQuaternionRotationAxis(XMVectorSet(1, 0, 0, 0), pitch);
+						}
+						else
+						{
+							float pitch = asinf(std::clamp(2.0f * (q.w * q.x - q.y * q.z), -1.0f, 1.0f));
+							float yaw = atan2f(2.0f * (q.w * q.y + q.x * q.z), 1.0f - 2.0f * (q.x * q.x + q.y * q.y));
+							float roll = atan2f(2.0f * (q.w * q.z + q.x * q.y), 1.0f - 2.0f * (q.z * q.z + q.x * q.x));
+
+							pitch = std::clamp(pitch, link.lowerLimit.x, link.upperLimit.x);
+							yaw = std::clamp(yaw, link.lowerLimit.y, link.upperLimit.y);
+							roll = std::clamp(roll, link.lowerLimit.z, link.upperLimit.z);
+
+							boneRot[li] = XMQuaternionRotationRollPitchYaw(pitch, yaw, roll);
+						}
+					}
+
+					buildlocal(li);	// ローカル行列を更新
+					ComputeChain();	// グローバル行列を更新
+				}
+			}
+		};
+
+	// 1. IK前に解決できる付与親（腰キャンセルなど）を適用
+	applyAppendFiltered(false);
+
+	// 2. 通常のIK（足IK・服上IKなど）を解決
+	for (const auto& ik : skel.iks)
+	{
+		if (!dependsOnPostIkAppend(ik))
+			solveIk(ik);
+	}
+	ComputeGlobal();
+
+	// 3. IK結果をコピーする付与親（足D・ひざD・足首Dなど）を適用
+	applyAppendFiltered(true);
+
+	// 4. 足D等の配下にある補助IK（左足補助IK・右足補助IKなど、短パン追従用）を解決
+	bool anyPostIk = false;
+	for (const auto& ik : skel.iks)
+	{
+		if (dependsOnPostIkAppend(ik))
+		{
+			solveIk(ik);
+			anyPostIk = true;
 		}
 	}
-	ComputeGlobal();	// グローバル行列を更新
+	if (anyPostIk) ComputeGlobal();
 
 	// ---- 物理適用 ---- //
 	if (physics && physics->IsValid())
@@ -411,6 +510,14 @@ inline void ComputePalette(
 	{
 		const XMMATRIX w = entityWorld ? XMLoadFloat4x4(entityWorld) : XMMatrixIdentity();
 		kawaii->Apply(skel, global, w, *kawaiiSettings, dt);
+	}
+
+	// ノードごとのモデル空間の行列。スクリプトが手に武器を持たせるときなどに読む
+	// (パレットはオフセット行列を掛けた後なので、ボーンの位置そのものは取り出せない)
+	if (outNodeGlobals)
+	{
+		outNodeGlobals->resize(nodeCount);
+		for (size_t i = 0; i < nodeCount; ++i) XMStoreFloat4x4(&(*outNodeGlobals)[i], global[i]);
 	}
 
 	// パレット

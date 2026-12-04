@@ -353,6 +353,7 @@ void EditorMenuBar::DrawPlayControl(Scene* activeScene)
 	{
 		PLAY.SetMode(mode == EngineMode::PAUSE ? EngineMode::Play : EngineMode::PAUSE);
 	}
+	if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("F6");
 	ImGui::EndDisabled();
 }
 

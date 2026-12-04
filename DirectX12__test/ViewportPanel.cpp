@@ -21,6 +21,7 @@
 #include "UndoHistory.hpp"
 #include "Terrain.hpp"
 #include "AssetDatabase.hpp"
+#include "PlayState.hpp"
 #include <algorithm>
 
 #undef max
@@ -80,10 +81,61 @@ void ViewportPanel::DrawGameView(EditorContext& ctx)
 		return;
 	}
 
+	// ---- 再生の開始・停止に合わせた最大化 ---- //
+	const int mode = static_cast<int>(PLAY.GetCurrentMode());
+	if (mode != m_LastPlayMode)
+	{
+		const bool started = m_LastPlayMode == static_cast<int>(EngineMode::EDITOR);
+		const bool stopped = mode == static_cast<int>(EngineMode::EDITOR);
+		if (started && m_MaximizeOnPlay && !m_GameMaximized)
+		{
+			m_GameMaximized = true;
+			m_MaximizedByPlay = true;
+		}
+		else if (stopped && m_MaximizedByPlay)
+		{
+			m_GameMaximized = false;
+			m_MaximizedByPlay = false;
+		}
+		m_LastPlayMode = mode;
+	}
+
+	// F11 でいつでも切り替え(ゲームのキー操作とはぶつからない)
+	if (ImGui::IsKeyPressed(ImGuiKey_F11, false))
+	{
+		m_GameMaximized = !m_GameMaximized;
+		m_MaximizedByPlay = false;
+	}
+
+	if (m_GameMaximized)
+	{
+		// ドッキングされたウィンドウは大きさを変えられないので、別名の浮いたウィンドウを
+		// 作業領域(メニューと再生ボタンの段を除いた範囲)いっぱいに置く。
+		// 元のタブは出さないので、ドッキングの配置は崩れない
+		const ImGuiViewport* vp = ImGui::GetMainViewport();
+		ImGui::SetNextWindowPos(vp->WorkPos);
+		ImGui::SetNextWindowSize(vp->WorkSize);
+		ImGui::SetNextWindowViewport(vp->ID);
+		constexpr ImGuiWindowFlags kFlags =
+			ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+			ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings;
+		const bool open = ImGui::Begin(u8("ゲーム画面##Maximized"), nullptr, kFlags);
+		// 他のパネルをクリックしても後ろへ回らないよう、毎フレーム一番手前へ出す
+		ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
+		m_GameViewVisible = open;
+		if (open) DrawGameContents(ctx);
+		ImGui::End();
+		return;
+	}
+
 	const bool open = ImGui::Begin(u8("ゲーム画面"), &showGameView);
 	m_GameViewVisible = open && showGameView;
+	if (m_GameViewVisible) DrawGameContents(ctx);
+	ImGui::End();
+}
 
-	if (m_GameViewVisible)
+void ViewportPanel::DrawGameContents(EditorContext& ctx)
+{
 	{
 		// ---- 縦横比の選択 ---- //
 		static const char* kAspectNames[] = { "Free", "16:9", "16:10", "4:3", "1:1", "Original Solution"};
@@ -101,6 +153,16 @@ void ViewportPanel::DrawGameView(EditorContext& ctx)
 			m_CustomWidth = (std::max)(16, m_CustomWidth);
 			m_CustomHeight = (std::max)(16, m_CustomHeight);
 		}
+
+		// ---- 最大化 ---- //
+		ImGui::SameLine();
+		if (ImGui::Button(m_GameMaximized ? u8("元に戻す (F11)") : u8("最大化 (F11)")))
+		{
+			m_GameMaximized = !m_GameMaximized;
+			m_MaximizedByPlay = false;
+		}
+		ImGui::SameLine();
+		ImGui::Checkbox(u8("再生時に最大化"), &m_MaximizeOnPlay);
 
 		const ImVec2 availableSize = ImGui::GetContentRegionAvail();
 		if (ImGui::IsWindowHovered())
@@ -168,7 +230,6 @@ void ViewportPanel::DrawGameView(EditorContext& ctx)
 			DrawFallback(ctx, "レンダーテクスチャが未初期化です");
 		}
 	}
-	ImGui::End();
 }
 
 void ViewportPanel::DrawEditorView(EditorContext& ctx)
@@ -180,7 +241,8 @@ void ViewportPanel::DrawEditorView(EditorContext& ctx)
 	}
 
 	const bool open = ImGui::Begin(u8("エディタ画面"), &showEditorView);
-	m_EditorViewVisible = open && showEditorView;
+	// ゲーム画面を最大化している間は後ろに隠れているので、シーンを描かない
+	m_EditorViewVisible = open && showEditorView && !m_GameMaximized;
 
 	if (m_EditorViewVisible)
 	{

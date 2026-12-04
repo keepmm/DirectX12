@@ -82,6 +82,8 @@ void Application::OnUpdate()
 void Application::OnShutDown()
 {
 	AsyncLoader::Get().Shutdown();
+	// シーンは音の Voice を持っているので、AudioEngine より先に壊す
+	m_SceneManager.Shutdown();
 	AudioEngine::Get().Shutdown();
 
 	FontLibrary::Clear();

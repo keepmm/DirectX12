@@ -482,14 +482,18 @@ void Mesh::CreatePlane(UINT divisions)
 	Init(APP->GetDevice(), vertices, indices, nullptr);
 }
 
-void Mesh::CreateQuad(const ComPtr<ID3D12Device>& device)
+void Mesh::CreateQuad(const ComPtr<ID3D12Device>& device, bool flipV)
 {
+	// 画像の上端は v=0。普通は +Y が上なので上の頂点に v=0 を置くが、
+	// UI の正射影は y が下向きで上の頂点(y=+0.5)が画面の下に来るため、そのときは入れ替える
+	const float vTop = flipV ? 1.0f : 0.0f;
+	const float vBottom = flipV ? 0.0f : 1.0f;
 	const std::array<Vertex,4> vertices =
 	{
-		Vertex{ { -0.5f,  0.5f, 0.0f },{ 0.0f, 0.0f, -1.0f }, Color,{ 0.0f, 0.0f } },
-		Vertex{ {  0.5f,  0.5f, 0.0f },{ 0.0f, 0.0f, -1.0f }, Color,{ 1.0f, 0.0f } },
-		Vertex{ { -0.5f, -0.5f, 0.0f },{ 0.0f, 0.0f, -1.0f }, Color,{ 0.0f, 1.0f } },
-		Vertex{ {  0.5f, -0.5f, 0.0f },{ 0.0f, 0.0f, -1.0f }, Color,{ 1.0f, 1.0f } }
+		Vertex{ { -0.5f,  0.5f, 0.0f },{ 0.0f, 0.0f, -1.0f }, Color,{ 0.0f, vTop } },
+		Vertex{ {  0.5f,  0.5f, 0.0f },{ 0.0f, 0.0f, -1.0f }, Color,{ 1.0f, vTop } },
+		Vertex{ { -0.5f, -0.5f, 0.0f },{ 0.0f, 0.0f, -1.0f }, Color,{ 0.0f, vBottom } },
+		Vertex{ {  0.5f, -0.5f, 0.0f },{ 0.0f, 0.0f, -1.0f }, Color,{ 1.0f, vBottom } }
 	};
 	const std::array<std::uint32_t, 6> indices =
 	{

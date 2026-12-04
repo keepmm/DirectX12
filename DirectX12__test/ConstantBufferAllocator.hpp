@@ -23,10 +23,14 @@ private:
 	static constexpr UINT FRAME_COUNT = RTV_NUM;
 	// 空シーンの実測ピーク 0.25MB。重いシーンでもメモリパネルの「定数バッファ ピーク」が
 	// 容量の半分を超えるようなら上げる(溢れるとその描画が抜ける)
-	static constexpr UINT RING_BYTES = 4 * 1024 * 1024; // 4MB
+	static constexpr UINT RING_BYTES = 32 * 1024 * 1024; // 32MB
 	ComPtr<ID3D12Resource> m_Buffer[FRAME_COUNT];
 	uint8_t* m_MappedData[FRAME_COUNT] = {};
 	UINT m_Offset[FRAME_COUNT] = {};
 	UINT m_PeakBytes = 0;
+
+	// そのフレームで溢れを報告したか。溢れた確保のたびにログを出すと、
+	// 1秒で数万行になってログ自体が重くなる
+	bool m_Overflowed[FRAME_COUNT] = {};
 };
 

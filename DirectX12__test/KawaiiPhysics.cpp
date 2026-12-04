@@ -65,8 +65,10 @@ namespace
 void KawaiiPhysics::Build(const Skeleton& skel, const KawaiiPhysicsSettings& settings)
 {
 	m_Nodes.clear();
+	m_CrossLinks.clear();
 	m_Dirty = false;
 	m_NeedsResync = true;
+	m_BuiltAutoCrossLinkDist = settings.autoCrossLinkDistance;
 
 	// BoneNode::children はどのローダも埋めていない（宣言だけの死にフィールド）ので
 	// parentIndex から子リストを自前で作る。
@@ -105,8 +107,11 @@ void KawaiiPhysics::Build(const Skeleton& skel, const KawaiiPhysicsSettings& set
 
 		// simulateRoot: 親ボーンを支点にして rootBone 自身から揺らす。
 		// 支点は位置を FK から取るだけで、global へは書き戻さない。
+		// ※ ただし rootBone に子ボーンがある場合、親(頭など)→rootBone のオフセットは
+		//    髪の伸びる方向と逆（頭の中心→頭頂の上向き等）を向いており、親を支点にすると
+		//    rootBone ごと重力で落ちて髪が頭から浮く・裏返るため、単一ボーンのときだけ有効にする。
 		int anchorNode = -1;
-		if (chain.simulateRoot)
+		if (chain.simulateRoot && children[it->second].empty())
 		{
 			const int pb = skel.nodes[it->second].parentIndex;
 			if (pb >= 0)
@@ -154,7 +159,10 @@ void KawaiiPhysics::Build(const Skeleton& skel, const KawaiiPhysicsSettings& set
 
 			for (int c : children[cur.bone])
 			{
-				if (!allowed[c]) continue;   // 揺れもの指定の無いボーンでチェーンを打ち切る
+				// 揺れもの指定の無いボーンでチェーンを打ち切る。
+				// ただし子の無い末端ボーン（毛先・リボン先など、PMX で剛体を持たない先端）は
+				// 親ボーンの向きを決める終点として必要なためチェーンに含める。
+				if (!allowed[c] && !children[c].empty()) continue;
 				q.push_back({ c, myIndex });
 			}
 		}
@@ -193,6 +201,93 @@ void KawaiiPhysics::Build(const Skeleton& skel, const KawaiiPhysicsSettings& set
 	for (const Node& n : m_Nodes)
 		if (!n.anchorOnly && n.boneIndex >= 0 && n.boneIndex < (int)m_Controlled.size())
 			m_Controlled[n.boneIndex] = 1;
+
+	// ------------------------------------------------ //
+	//  横リンク（隣接チェーン間の距離拘束）の解決
+	// ------------------------------------------------ //
+	// バインド姿勢での各ボーンのモデル空間座標を求めて自然長(restLength)にする
+	const int boneCount = (int)skel.nodes.size();
+	std::vector<float3> bindPos(boneCount);
+	std::vector<bool> bindResolved(boneCount, false);
+	std::function<XMVECTOR(int)> bindOf = [&](int i) -> XMVECTOR
+	{
+		if (bindResolved[i]) return XMLoadFloat3(&bindPos[i]);
+		bindResolved[i] = true;
+		const XMMATRIX lm = XMLoadFloat4x4(&skel.nodes[i].localTransform);
+		const int p = skel.nodes[i].parentIndex;
+		const XMVECTOR pos = (p >= 0 && p < boneCount && p != i)
+			? XMVectorAdd(lm.r[3], bindOf(p))
+			: lm.r[3];
+		XMStoreFloat3(&bindPos[i], pos);
+		return pos;
+	};
+	for (int i = 0; i < boneCount; ++i) bindOf(i);
+
+	// ボーン番号 → シミュレーション対象 Node 添字の逆引き（anchorOnly は除く）
+	std::vector<int> boneToNode(boneCount, -1);
+	for (int ni = 0; ni < (int)m_Nodes.size(); ++ni)
+	{
+		const Node& n = m_Nodes[ni];
+		if (!n.anchorOnly && n.boneIndex >= 0 && n.boneIndex < boneCount)
+			boneToNode[n.boneIndex] = ni;
+	}
+
+	auto addCrossLink = [&](int na, int nb)
+	{
+		if (na < 0 || nb < 0 || na == nb) return;
+		if (m_Nodes[na].chain == m_Nodes[nb].chain) return;   // 同一チェーン内は親子拘束があるので不要
+		const int u = std::min(na, nb);
+		const int v = std::max(na, nb);
+		for (const auto& ex : m_CrossLinks)
+			if (ex.nodeA == u && ex.nodeB == v) return;       // 重複登録よけ
+
+		const int ba = m_Nodes[u].boneIndex;
+		const int bb = m_Nodes[v].boneIndex;
+		if (ba < 0 || bb < 0) return;
+
+		const float rest = XMVectorGetX(XMVector3Length(
+			XMVectorSubtract(XMLoadFloat3(&bindPos[ba]), XMLoadFloat3(&bindPos[bb]))));
+		if (rest > 1e-5f)
+			m_CrossLinks.push_back({ u, v, rest });
+	};
+
+	// 1. PMX の横ジョイント等から登録された明示リンク
+	for (const auto& xl : settings.crossLinks)
+	{
+		auto itA = skel.nameToIndex.find(xl.boneA);
+		auto itB = skel.nameToIndex.find(xl.boneB);
+		if (itA == skel.nameToIndex.end() || itB == skel.nameToIndex.end()) continue;
+		addCrossLink(boneToNode[itA->second], boneToNode[itB->second]);
+	}
+
+	// 2. 距離閾値による自動横リンク（横ジョイントを持たない髪や汎用モデル向け）
+	if (settings.autoCrossLinkDistance > 0.0f)
+	{
+		for (int i = 0; i < (int)m_Nodes.size(); ++i)
+		{
+			if (m_Nodes[i].anchorOnly || m_Nodes[i].boneIndex < 0) continue;
+			int bestJ = -1;
+			float bestDist = settings.autoCrossLinkDistance;
+			const XMVECTOR pi = XMLoadFloat3(&bindPos[m_Nodes[i].boneIndex]);
+
+			for (int j = i + 1; j < (int)m_Nodes.size(); ++j)
+			{
+				if (m_Nodes[j].anchorOnly || m_Nodes[j].boneIndex < 0) continue;
+				if (m_Nodes[i].chain == m_Nodes[j].chain) continue;
+				// 根元からの進行度が近い（同じ段にある）ボーン同士だけをつなぐ
+				if (std::fabs(m_Nodes[i].lengthRate - m_Nodes[j].lengthRate) > 0.25f) continue;
+
+				const float d = XMVectorGetX(XMVector3Length(
+					XMVectorSubtract(pi, XMLoadFloat3(&bindPos[m_Nodes[j].boneIndex]))));
+				if (d < bestDist)
+				{
+					bestDist = d;
+					bestJ = j;
+				}
+			}
+			if (bestJ >= 0) addCrossLink(i, bestJ);
+		}
+	}
 }
 
 void KawaiiPhysics::SyncToPose()
@@ -244,21 +339,44 @@ void KawaiiPhysics::ResolveColliders(const Skeleton& skel,
 	}
 }
 
-void KawaiiPhysics::SolveCollision(const Node& node, XMVECTOR& pos) const
+void KawaiiPhysics::SolveCollision(const Node& node, FXMVECTOR parentLoc, XMVECTOR& pos) const
 {
+	// 親ノードが固定アンカー（頭や上半身など）のとき、parentLoc 自体は頭コライダー等の内部にある。
+	// 線分全体で判定すると「動かせない親のめり込み」のぶんまで毎回 pos が外へ弾き出されて発散するため、
+	// 親も可動ノードのときだけボーン中点(t = 0.5)も併せて押し出す。
+	const bool checkMid = (node.parent >= 0 && m_Nodes[node.parent].parent >= 0);
+
 	// --- 球 ---
 	for (size_t i = 0; i < m_ResolvedSpheres.size(); ++i)
 	{
 		const XMVECTOR c = XMLoadFloat3(&m_ResolvedSpheres[i].center);
 		const float r = m_ResolvedSpheres[i].radius + node.radius;
 
-		const XMVECTOR d = XMVectorSubtract(pos, c);
-		const float len = XMVectorGetX(XMVector3Length(d));
-		if (len < 1e-6f) continue;
+		if (m_SphereLimitInside[i])
+		{
+			const XMVECTOR d = XMVectorSubtract(pos, c);
+			const float len = XMVectorGetX(XMVector3Length(d));
+			if (len > r && len >= 1e-6f)
+				pos = XMVectorAdd(c, XMVectorScale(d, r / len));
+			continue;
+		}
 
-		const bool inside = m_SphereLimitInside[i];
-		if ((!inside && len < r) || (inside && len > r))
-			pos = XMVectorAdd(c, XMVectorScale(d, r / len));
+		// 先端の押し出し
+		{
+			const XMVECTOR d = XMVectorSubtract(pos, c);
+			const float len = XMVectorGetX(XMVector3Length(d));
+			if (len >= 1e-6f && len < r)
+				pos = XMVectorAdd(c, XMVectorScale(d, r / len));
+		}
+		// 可動ボーン間の区間中点の押し出し（長いボーンの途中すり抜け防止）
+		if (checkMid)
+		{
+			const XMVECTOR mid = XMVectorScale(XMVectorAdd(parentLoc, pos), 0.5f);
+			const XMVECTOR d = XMVectorSubtract(mid, c);
+			const float len = XMVectorGetX(XMVector3Length(d));
+			if (len >= 1e-6f && len < r)
+				pos = XMVectorAdd(pos, XMVectorScale(d, (r - len) / len));
+		}
 	}
 
 	// --- カプセル ---
@@ -266,13 +384,26 @@ void KawaiiPhysics::SolveCollision(const Node& node, XMVECTOR& pos) const
 	{
 		const XMVECTOR p0 = XMLoadFloat3(&cap.a);
 		const XMVECTOR p1 = XMLoadFloat3(&cap.b);
-		const XMVECTOR closest = ClosestPointOnSegment(pos, p0, p1);
 		const float r = cap.radius + node.radius;
 
-		const XMVECTOR d = XMVectorSubtract(pos, closest);
-		const float len = XMVectorGetX(XMVector3Length(d));
-		if (len < 1e-6f || len >= r) continue;
-		pos = XMVectorAdd(closest, XMVectorScale(d, r / len));
+		// 先端の押し出し
+		{
+			const XMVECTOR closest = ClosestPointOnSegment(pos, p0, p1);
+			const XMVECTOR d = XMVectorSubtract(pos, closest);
+			const float len = XMVectorGetX(XMVector3Length(d));
+			if (len >= 1e-6f && len < r)
+				pos = XMVectorAdd(closest, XMVectorScale(d, r / len));
+		}
+		// 可動ボーン間の区間中点の押し出し
+		if (checkMid)
+		{
+			const XMVECTOR mid = XMVectorScale(XMVectorAdd(parentLoc, pos), 0.5f);
+			const XMVECTOR closest = ClosestPointOnSegment(mid, p0, p1);
+			const XMVECTOR d = XMVectorSubtract(mid, closest);
+			const float len = XMVectorGetX(XMVector3Length(d));
+			if (len >= 1e-6f && len < r)
+				pos = XMVectorAdd(pos, XMVectorScale(d, (r - len) / len));
+		}
 	}
 
 	// --- 平面（法線側の半空間に押し出す） ---
@@ -296,6 +427,16 @@ void KawaiiPhysics::GetDebugChains(std::vector<DebugSegment>& out) const
 		seg.a = m_Nodes[n.parent].location;
 		seg.b = n.location;
 		seg.anchor = m_Nodes[n.parent].anchorOnly;
+		seg.crossLink = false;
+		out.push_back(seg);
+	}
+	for (const auto& xl : m_CrossLinks)
+	{
+		DebugSegment seg{};
+		seg.a = m_Nodes[xl.nodeA].location;
+		seg.b = m_Nodes[xl.nodeB].location;
+		seg.anchor = false;
+		seg.crossLink = true;
 		out.push_back(seg);
 	}
 }
@@ -307,7 +448,8 @@ void KawaiiPhysics::Apply(
 	const KawaiiPhysicsSettings& settings,
 	float dt)
 {
-	if (m_Dirty) Build(skel, settings);
+	if (m_Dirty || m_BuiltAutoCrossLinkDist != settings.autoCrossLinkDistance)
+		Build(skel, settings);
 	if (m_Nodes.empty()) return;
 
 	dt *= settings.timeScale;
@@ -382,15 +524,23 @@ void KawaiiPhysics::Apply(
 
 	// 重力と風はワールド単位なので、スケールごとモデル空間へ変換する。
 	// （スケール0.1なら、モデル空間では10倍の強さでないと見た目が合わない）
-	const XMVECTOR gravityWind = XMVector3TransformNormal(
-		XMVectorAdd(XMLoadFloat3(&settings.gravity), XMLoadFloat3(&settings.wind)),
-		invWorld);
+	const XMVECTOR gravityModel = XMVector3TransformNormal(XMLoadFloat3(&settings.gravity), invWorld);
+	const XMVECTOR windModel = XMVector3TransformNormal(XMLoadFloat3(&settings.wind), invWorld);
+	const float windLen = XMVectorGetX(XMVector3Length(windModel));
+	const XMVECTOR windDir = (windLen > 1e-5f) ? XMVectorScale(windModel, 1.0f / windLen) : XMVectorZero();
+	// 主風向と直交する横揺れ軸（風向に対して左右に揺らめかせる）
+	XMVECTOR windSide = XMVector3Cross(windDir, XMVectorSet(0.0f, 1.0f, 0.0f, 0.0f));
+	if (XMVectorGetX(XMVector3LengthSq(windSide)) < 1e-6f)
+		windSide = XMVector3Cross(windDir, XMVectorSet(1.0f, 0.0f, 0.0f, 0.0f));
+	windSide = XMVector3Normalize(windSide);
+
+	m_WindTime += dt;
 
 	// 可変フレームレート補正（Verlet の速度は dt に比例する）
 	const float dtScale = (m_PrevDt > 1e-6f) ? (dt / m_PrevDt) : 1.0f;
 
 	// ------------------------------------------------ //
-	//  3. 親 → 子の順に 1 パスで解く
+	//  3-A. 慣性・Verlet 積分・風・Stiffness（自由移動予測）
 	// ------------------------------------------------ //
 	for (size_t i = 0; i < count; ++i)
 	{
@@ -429,10 +579,33 @@ void KawaiiPhysics::Apply(
 			}
 			if (lagL > 0.0f)
 			{
-				const XMVECTOR t = XMVectorScale(lagTrans, lagL);
-				loc = XMVectorAdd(loc, t);
-				prev = XMVectorAdd(prev, t);
+				const XMVECTOR tr = XMVectorScale(lagTrans, lagL);
+				loc = XMVectorAdd(loc, tr);
+				prev = XMVectorAdd(prev, tr);
 			}
+		}
+
+		// --- 風の進行波（空間位相差で根元→毛先へ波を送る） ---
+		XMVECTOR accel = gravityModel;
+		if (windLen > 1e-5f)
+		{
+			const XMVECTOR posePos = XMLoadFloat3(&n.poseLocation);
+			// 風上から風下へ向かう座標とチェーン番号で位相をずらす
+			const float spatialPhase = XMVectorGetX(XMVector3Dot(posePos, windDir)) * 3.0f
+				+ n.chain * 1.3f;
+			const float phase = m_WindTime * settings.windFrequency * XM_2PI - spatialPhase;
+			const float turb = std::max(0.0f, settings.windTurbulence);
+
+			// 周期の異なる2波を重ねて単調な往復を消し、横方向の揺らぎも混ぜる
+			const float gust = 1.0f + turb * (0.6f * sinf(phase) + 0.4f * sinf(phase * 2.3f + 0.7f));
+			const float sway = turb * 0.35f * sinf(phase * 1.7f + 1.1f);
+			const float tipWeight = 0.5f + 0.5f * t;   // 根元より毛先の方が風を受けやすい
+
+			const XMVECTOR windForce = XMVectorScale(
+				XMVectorAdd(XMVectorScale(windModel, gust),
+					XMVectorScale(windSide, windLen * sway)),
+				tipWeight);
+			accel = XMVectorAdd(accel, windForce);
 		}
 
 		// --- Verlet 積分 ---
@@ -440,70 +613,128 @@ void KawaiiPhysics::Apply(
 		vel = XMVectorScale(vel, (1.0f - std::clamp(n.damping, 0.0f, 1.0f)) * dtScale);
 		XMStoreFloat3(&n.prevLocation, loc);
 		loc = XMVectorAdd(loc, vel);
-		loc = XMVectorAdd(loc, XMVectorScale(gravityWind, dt * dt));
+		loc = XMVectorAdd(loc, XMVectorScale(accel, dt * dt));
 
 		// --- Stiffness：FK 姿勢へ引き戻す ---
 		loc = XMVectorLerp(loc, XMLoadFloat3(&n.poseLocation),
 			std::clamp(n.stiffness, 0.0f, 1.0f));
 
-		const XMVECTOR parentLoc = XMLoadFloat3(&m_Nodes[n.parent].location);
+		XMStoreFloat3(&n.location, loc);
+	}
 
-		// コリジョンで押し出しても長さ拘束が押し戻すので、収束するまで数回まわす
-		const int iterations = std::max(1, settings.collisionIterations);
-		for (int pass = 0; pass < iterations; ++pass)
+	// コリジョン押し出しによって生じた変位を記録し、後で prevLocation に足して跳ね返りを消す
+	std::vector<XMVECTOR> collisionPush(count, XMVectorZero());
+
+	// ------------------------------------------------ //
+	//  3-B. 拘束とコリジョンの反復解決（PBD）
+	// ------------------------------------------------ //
+	const int iterations = std::max(1, settings.collisionIterations);
+	const float crossStiff = std::clamp(settings.crossLinkStiffness, 0.0f, 1.0f);
+
+	for (int pass = 0; pass < iterations; ++pass)
+	{
+		// --- 横リンク距離拘束：隣接チェーンとの間隔を保ち、スカートや髪の割れを防ぐ ---
+		if (crossStiff > 0.0f)
 		{
-		// --- コリジョン ---
-		SolveCollision(n, loc);
-
-		// --- LimitAngle：FK の向きから離れすぎないようクランプ ---
-		if (n.limitAngle >= 0.0f)
-		{
-			const XMVECTOR poseDir = XMVector3Normalize(XMVectorSubtract(
-				XMLoadFloat3(&n.poseLocation), XMLoadFloat3(&m_Nodes[n.parent].poseLocation)));
-			XMVECTOR curDir = XMVectorSubtract(loc, parentLoc);
-
-			if (XMVectorGetX(XMVector3LengthSq(curDir)) > 1e-10f)
+			for (const auto& xl : m_CrossLinks)
 			{
-				curDir = XMVector3Normalize(curDir);
-				const float cosCur = XMVectorGetX(XMVector3Dot(poseDir, curDir));
-				const float cosMax = cosf(XMConvertToRadians(n.limitAngle));
-				if (cosCur < cosMax)
-				{
-					XMVECTOR axis = XMVector3Cross(poseDir, curDir);
-					if (XMVectorGetX(XMVector3LengthSq(axis)) > 1e-10f)
-					{
-						axis = XMVector3Normalize(axis);
-						const XMVECTOR q =
-							XMQuaternionRotationAxis(axis, XMConvertToRadians(n.limitAngle));
-						curDir = XMVector3Rotate(poseDir, q);
-					}
-					else
-					{
-						curDir = poseDir;   // 軸が作れない（制限0など）ので姿勢へ倒す
-					}
-					loc = XMVectorAdd(parentLoc, XMVectorScale(curDir, n.boneLength));
-				}
+				XMVECTOR a = XMLoadFloat3(&m_Nodes[xl.nodeA].location);
+				XMVECTOR b = XMLoadFloat3(&m_Nodes[xl.nodeB].location);
+				const XMVECTOR diff = XMVectorSubtract(b, a);
+				const float dist = XMVectorGetX(XMVector3Length(diff));
+				if (dist < 1e-6f) continue;
+
+				// 自然長との差を両端で半分ずつ負担する
+				const float err = (dist - xl.restLength) * 0.5f * crossStiff;
+				const XMVECTOR corr = XMVectorScale(diff, err / dist);
+				XMStoreFloat3(&m_Nodes[xl.nodeA].location, XMVectorAdd(a, corr));
+				XMStoreFloat3(&m_Nodes[xl.nodeB].location, XMVectorSubtract(b, corr));
 			}
 		}
 
-		// --- 長さ拘束：親からの距離をバインド長に戻す ---
+		// --- 各ノードのコリジョン → 角度制限 → 親子長拘束 ---
+		for (size_t i = 0; i < count; ++i)
 		{
-			XMVECTOR d = XMVectorSubtract(loc, parentLoc);
-			const float len = XMVectorGetX(XMVector3Length(d));
-			if (len > 1e-6f)
-				loc = XMVectorAdd(parentLoc, XMVectorScale(d, n.boneLength / len));
-		}
-		}   // 反復ここまで
+			Node& n = m_Nodes[i];
+			if (n.parent < 0) continue;
 
-		// 最後にもう一度だけ押し出す。
-		// 反復の中では「コリジョン → 角度制限 → 長さ拘束」の順なので、
-		// 最後に効くのは常に長さ拘束になる。押し出した先とバインド長が両立しない
-		// 姿勢だと、締めくくりの長さ拘束がボーンをコライダーの中へ戻してしまう。
-		// (スカートが体に近い姿勢＝腰を落とした瞬間などで表面化する)
-		// ここで締めれば、多少ボーンが伸び縮みしても貫通だけは残らない
-		SolveCollision(n, loc);
+			const XMVECTOR parentLoc = XMLoadFloat3(&m_Nodes[n.parent].location);
+			XMVECTOR loc = XMLoadFloat3(&n.location);
+
+			// コリジョン（押し出し量を記録する）
+			const XMVECTOR beforeCol = loc;
+			SolveCollision(n, parentLoc, loc);
+			collisionPush[i] = XMVectorAdd(collisionPush[i], XMVectorSubtract(loc, beforeCol));
+
+			// LimitAngle：FK の向きから離れすぎないようクランプ
+			if (n.limitAngle >= 0.0f)
+			{
+				const XMVECTOR poseDir = XMVector3Normalize(XMVectorSubtract(
+					XMLoadFloat3(&n.poseLocation), XMLoadFloat3(&m_Nodes[n.parent].poseLocation)));
+				XMVECTOR curDir = XMVectorSubtract(loc, parentLoc);
+
+				if (XMVectorGetX(XMVector3LengthSq(curDir)) > 1e-10f)
+				{
+					curDir = XMVector3Normalize(curDir);
+					const float cosCur = XMVectorGetX(XMVector3Dot(poseDir, curDir));
+					const float cosMax = cosf(XMConvertToRadians(n.limitAngle));
+					if (cosCur < cosMax)
+					{
+						XMVECTOR axis = XMVector3Cross(poseDir, curDir);
+						if (XMVectorGetX(XMVector3LengthSq(axis)) > 1e-10f)
+						{
+							axis = XMVector3Normalize(axis);
+							const XMVECTOR q =
+								XMQuaternionRotationAxis(axis, XMConvertToRadians(n.limitAngle));
+							curDir = XMVector3Rotate(poseDir, q);
+						}
+						else
+						{
+							curDir = poseDir;   // 軸が作れない（制限0など）ので姿勢へ倒す
+						}
+						loc = XMVectorAdd(parentLoc, XMVectorScale(curDir, n.boneLength));
+					}
+				}
+			}
+
+			// 長さ拘束：親からの距離をバインド長に戻す
+			{
+				XMVECTOR d = XMVectorSubtract(loc, parentLoc);
+				const float len = XMVectorGetX(XMVector3Length(d));
+				if (len > 1e-6f)
+					loc = XMVectorAdd(parentLoc, XMVectorScale(d, n.boneLength / len));
+			}
+
+			XMStoreFloat3(&n.location, loc);
+		}
+	}
+
+	// ------------------------------------------------ //
+	//  3-C. 最終コリジョン押し出し ＋ 押し出しによる跳ね返り速度の打ち消し
+	// ------------------------------------------------ //
+	// 反復の最後は常に長さ拘束で終わるため、押し出した先とバインド長が両立しない
+	// 姿勢だとボーンがコライダーの中へ引き戻される。最後にもう一度だけ押し出す。
+	for (size_t i = 0; i < count; ++i)
+	{
+		Node& n = m_Nodes[i];
+		if (n.parent < 0) continue;
+
+		const XMVECTOR parentLoc = XMLoadFloat3(&m_Nodes[n.parent].location);
+		XMVECTOR loc = XMLoadFloat3(&n.location);
+
+		const XMVECTOR beforeCol = loc;
+		SolveCollision(n, parentLoc, loc);
+		collisionPush[i] = XMVectorAdd(collisionPush[i], XMVectorSubtract(loc, beforeCol));
 
 		XMStoreFloat3(&n.location, loc);
+
+		// コリジョンで押し出された変位が次フレームの Verlet 速度(loc - prev)に化けないよう、
+		// prevLocation にも同じ押し出し分を足して法線方向の跳ね返りを消す。
+		if (XMVectorGetX(XMVector3LengthSq(collisionPush[i])) > 1e-12f)
+		{
+			const XMVECTOR prev = XMLoadFloat3(&n.prevLocation);
+			XMStoreFloat3(&n.prevLocation, XMVectorAdd(prev, collisionPush[i]));
+		}
 	}
 
 	// ------------------------------------------------ //
@@ -615,6 +846,7 @@ void KawaiiAutoSetupFromPmx(const Skeleton& skel, const PmxPhysics& phys,
 	out.spheres.clear();
 	out.capsules.clear();
 	out.planars.clear();
+	out.crossLinks.clear();
 	out.simulatedBones.clear();
 
 	const int boneCount = (int)skel.nodes.size();
@@ -664,7 +896,7 @@ void KawaiiAutoSetupFromPmx(const Skeleton& skel, const PmxPhysics& phys,
 		if (p >= 0 && p < boneCount && p != i) childList[p].push_back(i);
 	}
 
-	// --- ジョイントの回転制限 → ボーンごとの最大角(度) --- //
+	// --- ジョイントの回転制限 → ボーンごとの最大角(度) / 横ジョイント → crossLinks --- //
 	// ジョイントは剛体Bを子として繋ぐので、Bのボーンに制限を割り当てる。
 	constexpr float LIMIT_UNSET = -1.0f;
 	std::vector<float> boneLimit(boneCount, LIMIT_UNSET);
@@ -673,6 +905,23 @@ void KawaiiAutoSetupFromPmx(const Skeleton& skel, const PmxPhysics& phys,
 		if (jt.rigidBodyB < 0 || jt.rigidBodyB >= (int)phys.rigidBodies.size()) continue;
 		const int bi = phys.rigidBodies[jt.rigidBodyB].boneIndex;
 		if (bi < 0 || bi >= boneCount) continue;
+
+		// 剛体Aと剛体Bがどちらも揺れものボーンで、かつ直接の親子でなければ
+		// スカート等の隣接チェーン間をつなぐ「横ジョイント」なので横リンクとして登録する
+		if (jt.rigidBodyA >= 0 && jt.rigidBodyA < (int)phys.rigidBodies.size())
+		{
+			const int ai = phys.rigidBodies[jt.rigidBodyA].boneIndex;
+			if (ai >= 0 && ai < boneCount && ai != bi && simulated[ai] && simulated[bi])
+			{
+				const bool isParentChild =
+					(skel.nodes[ai].parentIndex == bi) || (skel.nodes[bi].parentIndex == ai);
+				if (!isParentChild)
+				{
+					out.crossLinks.push_back({ skel.nodes[ai].name, skel.nodes[bi].name });
+					continue;   // 横ジョイントの回転制限は縦チェーンの角度制限には使わない
+				}
+			}
+		}
 
 		// 6DOF の軸ごとの制限を、円錐1つ分の角度に丸める。
 		// Y はツイスト軸でボーンの向きを変えないので除外する。これを含めると
@@ -697,7 +946,10 @@ void KawaiiAutoSetupFromPmx(const Skeleton& skel, const PmxPhysics& phys,
 
 		KawaiiChainSetting c{};
 		c.rootBone = skel.nodes[i].name;
-		c.simulateRoot = true;   // 親を支点にして自分から揺らす
+		// 子ボーンが存在するチェーンでは rootBone 自身の位置は頭・体に固定し、
+		// 子ボーンを揺らすことで rootBone を回転させる（simulateRoot=false）。
+		// 子ボーンが1つも無い単一ボーンの揺れものだけ親を支点にする。
+		c.simulateRoot = childList[i].empty();
 
 		// 半径は剛体のサイズをそのまま使う。0 のままだとボーンが点として
 		// 扱われ、脚のコリジョンをすり抜けて服が貫通する。
@@ -762,9 +1014,18 @@ void KawaiiAutoSetupFromPmx(const Skeleton& skel, const PmxPhysics& phys,
 		out.capsules.push_back(cap);
 	}
 
-	// 揺らしてよいボーン = 物理演算剛体が付いたボーンだけ
+	// 揺らしてよいボーン = 物理演算剛体が付いたボーン ＋ その直下にある末端（毛先）ボーン
 	for (int i = 0; i < boneCount; ++i)
-		if (simulated[i]) out.simulatedBones.push_back(skel.nodes[i].name);
+	{
+		if (simulated[i])
+		{
+			out.simulatedBones.push_back(skel.nodes[i].name);
+			continue;
+		}
+		const int p = skel.nodes[i].parentIndex;
+		if (p >= 0 && p < boneCount && simulated[p] && childList[i].empty())
+			out.simulatedBones.push_back(skel.nodes[i].name);
+	}
 
 	// どのボーンが揺れもの対象になったかを生成時点で出す（VMD 再生を待たずに確認できる）
 	{
@@ -776,5 +1037,6 @@ void KawaiiAutoSetupFromPmx(const Skeleton& skel, const PmxPhysics& phys,
 
 	LOG->LogInfo("KawaiiPhysics: 自動生成 chains=" + std::to_string(out.chains.size())
 		+ " spheres=" + std::to_string(out.spheres.size())
-		+ " capsules=" + std::to_string(out.capsules.size()));
+		+ " capsules=" + std::to_string(out.capsules.size())
+		+ " crossLinks=" + std::to_string(out.crossLinks.size()));
 }

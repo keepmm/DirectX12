@@ -37,5 +37,5 @@ float4 PhongPS(PSInput pin) : SV_Target
                  + baseColor * ambientColor.rgb
                  + specular * metallic; // 鏡面の強さ
 
-    return float4(color, pin.col.a * tex.a * basecolor.a);
+    return float4(ApplyObjectTint(color), pin.col.a * tex.a * basecolor.a);
 }

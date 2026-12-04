@@ -77,6 +77,11 @@ public:
 	/// @param name 
 	void UnloadScene(_In_ const std::string& name);
 
+	/// @brief 終了時にすべてのシーンを壊す
+	/// @note 静的変数の破棄に任せると、PhysX の本体(関数内 static)が先に消えていて、
+	///       シーンの物理を片付けるところで落ちる。デバイスや PhysX が生きているうちに呼ぶ
+	void Shutdown();
+
 	/// @brief 指定名のシーンを取得
 	/// @param name 取得するシーン名
 	/// @return 指定されたシーンのポインタ

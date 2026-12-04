@@ -275,6 +275,12 @@ public:
 		_In_ UINT w, _In_ UINT h,
 		_In_ const DofCB& cb);
 
+	/// @brief 3D空間フォグを適用する
+	void SpatialFogPass(
+		_In_ RenderTexture& scene,
+		_In_ UINT w, _In_ UINT h,
+		_In_ const SpatialFogCB& cb);
+
 	/// @brief 平面反射のレンダーターゲットを用意する
 	/// @note ウィンドウサイズで一度だけ確保する。ビューごとに作り直すと、
 	///       同じフレームに記録済みの描画が破棄されたリソースを参照して
@@ -327,6 +333,8 @@ public:
 	inline ShadowMap& GetShadowMap() noexcept { return m_ShadowMap; }
 
 	void WaitForGPUIdle();
+	/// @brief デバイスロストの理由と、DRED が取れていれば落ちる直前の GPU 命令をログへ書く
+	void LogDeviceRemoved(HRESULT hr, const char* where);
 	void DeferRelease(ComPtr<ID3D12Resource>&& r)
 	{
 		if (r) m_DeferredReleases[RecordSlot()].push_back(std::move(r));
@@ -502,6 +510,9 @@ private:
 
 	void CreateDofPSOs();
 	void EnsureDofTargets();
+
+	ComPtr<ID3D12PipelineState> m_SpatialFogPso;
+	void CreateSpatialFogPSO();
 
 	// 平面反射(床に映すぶん)。シーンRTの m_ReflectionScale 倍で持つ
 	RenderTexture m_ReflectionRT;

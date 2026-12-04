@@ -65,12 +65,18 @@ static void DrawMaterialParamsUI(Material& target, const std::string& effShader)
 	if (ImGui::Checkbox(u8("表示##SubMatVisible"), &visible))
 		target.baseAlpha = visible ? 1.0f : 0.0f;
 
-	if (effShader == "PBR" || effShader == "SkinnedPBR")
+	if (effShader == "PBR" || effShader == "SkinnedPBR" || effShader == "Toon" || effShader == "SkinnedToon")
 	{
-		// ---- 汎用 PBR ----
+		// ---- 汎用 PBR / Ray-Toon ----
 		ImGui::SliderFloat(u8("Roughness##Mat"), &target.roughness, 0.0f, 1.0f);
 		ImGui::SliderFloat(u8("Metallic##Mat"), &target.metallic, 0.0f, 1.0f);
 		ImGui::ColorEdit4(u8("RimColor##Mat"), &target.rimColor.x);
+
+		if (effShader == "Toon" || effShader == "SkinnedToon")
+		{
+			ImGui::Checkbox(u8("顔(球面法線・輪郭線抑制)##Mat"), &target.isFace);
+			ImGui::SliderFloat(u8("輪郭線の太さ##Mat"), &target.outlineWidth, 0.0f, 5.0f);
+		}
 
 		ImGui::SeparatorText(u8("発光"));
 		ImGui::ColorEdit3(u8("発光色##Mat"), &target.emissiveColor.x);
@@ -85,17 +91,17 @@ static void DrawMaterialParamsUI(Material& target, const std::string& effShader)
 			ImGui::SliderFloat(u8("反射ぼかし##Mat"), &target.reflectBlur, 0.0f, 8.0f);
 		}
 
-		// ---- 肌・布（PMX キャラ向け。既定は閉じる）----
+		// ---- 肌・髪・布（PMX キャラ向け。既定は閉じる）----
 		// 使っているマテリアルだけ自動で開く
 		const bool usingSss = (target.sssStrength > 0.0f) || (target.sheen > 0.0f);
 		ImGui::SetNextItemOpen(usingSss, ImGuiCond_Once);
-		if (ImGui::CollapsingHeader(u8("肌 / 布（サブサーフェス）##MatSss")))
+		if (ImGui::CollapsingHeader(u8("肌 / 髪 / 布（サブサーフェス・天使の輪）##MatSss")))
 		{
 			ImGui::SliderFloat(u8("SSS強度##Mat"), &target.sssStrength, 0.0f, 1.0f);
 			ImGui::SliderFloat(u8("SSSラップ##Mat"), &target.sssWrap, 0.0f, 1.0f);
 			ImGui::SliderFloat(u8("逆光透過##Mat"), &target.sssTrans, 0.0f, 2.0f);
 			ImGui::ColorEdit3(u8("散乱色##Mat"), &target.sssColor.x);
-			ImGui::SliderFloat(u8("布シーン##Mat"), &target.sheen, 0.0f, 2.0f);
+			ImGui::SliderFloat(u8("髪エンジェルリング / 布シーン##Mat"), &target.sheen, 0.0f, 2.0f);
 		}
 	}
 	if (effShader == "Rim" || effShader == "SkinnedRim")
@@ -480,6 +486,19 @@ void InspectorPanel::DrawInspector(EditorContext& ctx, World& world, Scene* scen
 
 			if (!materialComp.materials.empty())
 			{
+				if (ImGui::Button(u8("Ray-Toon プリセット自動設定 (PMX)##AutoRayToon")))
+				{
+					const bool hasAnim = world.HasComponent<AnimatorComponent>(ctx.selectedEntity);
+					materialComp.shaderName = hasAnim ? "SkinnedToon" : "Toon";
+					for (size_t i = 0; i < materialComp.materials.size(); ++i)
+					{
+						if (!materialComp.materials[i]) continue;
+						const std::string mname = (i < materialComp.materialnames.size()) ? materialComp.materialnames[i] : "";
+						ApplyRayToonPreset(*materialComp.materials[i], mname);
+					}
+					LOG->LogInfo("PMX Ray-Toon プリセットを全サブマテリアルに適用しました");
+				}
+
 				static int selectedSub = 0;   // 編集中のサブマテリアル
 				const int count = (int)materialComp.materials.size();
 				if (selectedSub >= count) selectedSub = 0;
@@ -800,9 +819,14 @@ void InspectorPanel::DrawInspector(EditorContext& ctx, World& world, Scene* scen
 								});
 							ImGui::EndCombo();
 						}
+						// コンボは中の Selectable が最後の項目になり、下の IsItemEdited では拾えない
+						if ((Entity)v.i != cur) sc.valuesDirty = true;
 						break;
 					}
 					}
+
+					// 再生中は値を毎フレームは流さないので、触ったことを cr_main へ知らせる
+					if (ImGui::IsItemEdited()) sc.valuesDirty = true;
 				}
 
 				ImGui::PopID();

@@ -44,9 +44,10 @@ GbufferOutput GBufferPS(PSInput input)
     if (pbrParams.x > 0.5f)
         emissive *= g_Emissive.Sample(g_Sampler, input.uv).rgb;
 
-    o.albedo   = float4(albedo, input.col.a);
+    o.albedo   = float4(ApplyObjectTint(albedo), input.col.a);
     o.normal   = float4(N * 0.5f + 0.5f, 0.0f);
     o.orm      = float4(m, r, ao, 0.0f);
-    o.emissive = float4(emissive, 1.0f);
+    // 寄せた色は少し光らせる(暗い場所でも点滅が見えるように)
+    o.emissive = float4(emissive + objectTint.rgb * objectTint.a * 0.5f, 1.0f);
     return o;
 }

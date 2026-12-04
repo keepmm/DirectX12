@@ -43,4 +43,15 @@ struct ScriptContext
 	bool (*addForce)(std::uint32_t entity, float x, float y, float z, bool impulse) = nullptr;
 	bool (*setVelocity)(std::uint32_t entity, float x, float y, float z) = nullptr;
 	bool (*getVelocity)(std::uint32_t entity, float* outVelocity) = nullptr;
+
+	// 複製とモデルの差し替え。ModelLoader / RuntimeScene は exe 側にあるので橋渡しする
+	// (exe と DLL で同じ並びを前提にしているので、足すときは必ず末尾へ)
+	uint32_t(*cloneEntity)(uint32_t source) = nullptr;
+	bool    (*setMesh)(uint32_t entity, const char* modelPath) = nullptr;
+
+	// DirectX 12 Async Compute GPU パーティクル
+	void (*spawnGpuParticles)(float x, float y, float z,
+		float vx, float vy, float vz,
+		float r, float g, float b, float a,
+		float size, float life, int count, int type) = nullptr;
 };

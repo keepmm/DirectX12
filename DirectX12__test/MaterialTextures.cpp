@@ -77,6 +77,12 @@ bool MaterialTextures::CreateResources(
 	auto device = APP->GetDevice();
 	if (device == nullptr) return false;
 
+	// 作り直す前の本体は、まだ GPU が描画中のフレームで読んでいるかもしれない。
+	// ここで即解放するとデバイスが失われるので、フレームが一周するまで遅延解放に回す
+	if (s.texture) APP->DeferRelease(std::move(s.texture));
+	if (s.upload) APP->DeferRelease(std::move(s.upload));
+	s.uploaded = false;
+
 	// テクスチャ本体(DEFAULTヒープ)
 	CD3DX12_HEAP_PROPERTIES heapProps(D3D12_HEAP_TYPE_DEFAULT);
 	if (FAILED(device->CreateCommittedResource(
@@ -132,13 +138,41 @@ bool MaterialTextures::CreateWhite()
 bool MaterialTextures::SetSolidColor(const COLOR& color)
 {
 	// CreateWhite() が 2x2 の白を作っているので、その中身を塗り替えるだけで済む。
-	// リソースを作り直さないので、ホバー色の切り替えのように毎フレーム呼ばれても安全
+	// テクスチャは作り直さないので、被弾演出のように毎フレーム色が変わっても重くならない
+	constexpr UINT kWidth = 2;
+	constexpr UINT kHeight = 2;
 	TextureSlot& s = m_Slots[TexSlot::Albedo];
-	if (s.texture == nullptr || s.upload == nullptr)
+	const bool usable = s.texture != nullptr
+		&& s.texture->GetDesc().Width == kWidth && s.texture->GetDesc().Height == kHeight;
+	if (!usable)
 	{
+		// 未作成か、画像ファイルなど別の大きさのテクスチャが入っている
 		if (!CreateWhite()) return false;
 		if (s.texture == nullptr || s.upload == nullptr) return false;
 	}
+	else if (s.upload == nullptr)
+	{
+		// 前回の色は Flush でコピー済みで、アップロードバッファは遅延解放に回っている。
+		// GPU がまだ読んでいるかもしれないので使い回さず、新しく1つ作る(2x2 なので小さい)
+		auto device = APP->GetDevice();
+		if (device == nullptr) return false;
+		const D3D12_RESOURCE_DESC texDesc = s.texture->GetDesc();
+		UINT numRows = 0;
+		UINT64 rowSize = 0, uploadSize = 0;
+		device->GetCopyableFootprints(&texDesc, 0, 1, 0, &s.footprint, &numRows, &rowSize, &uploadSize);
+
+		CD3DX12_HEAP_PROPERTIES uploadHeap(D3D12_HEAP_TYPE_UPLOAD);
+		CD3DX12_RESOURCE_DESC uploadDesc = CD3DX12_RESOURCE_DESC::Buffer(uploadSize);
+		if (FAILED(device->CreateCommittedResource(
+			&uploadHeap, D3D12_HEAP_FLAG_NONE, &uploadDesc,
+			D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+			IID_PPV_ARGS(s.upload.ReleaseAndGetAddressOf()))))
+		{
+			LOG->LogError("MaterialTextures: create upload buffer failed");
+			return false;
+		}
+	}
+	// upload が残っている = まだ Flush されていない(GPU は触っていない)ので、そのまま上書きしてよい
 
 	auto to8 = [](float v)
 		{
@@ -151,8 +185,6 @@ bool MaterialTextures::SetSolidColor(const COLOR& color)
 	CD3DX12_RANGE readRange(0, 0);
 	if (FAILED(s.upload->Map(0, &readRange, &mapped))) return false;
 
-	constexpr UINT kWidth = 2;
-	constexpr UINT kHeight = 2;
 	auto* dst = reinterpret_cast<std::uint8_t*>(mapped);
 	for (UINT y = 0; y < kHeight; ++y)
 	{
@@ -284,9 +316,11 @@ void MaterialTextures::ShareSlot(UINT slot, const MaterialTextures& src, UINT sr
 	if (!from.texture || !EnsureHeap()) return;
 
 	TextureSlot& s = m_Slots[slot];
+	if (s.texture && s.texture != from.texture) APP->DeferRelease(std::move(s.texture));
+	if (s.upload) APP->DeferRelease(std::move(s.upload));
 	s.texture = from.texture;	// リソース共有(ComPtrなので参照カウント)
-	s.upload.Reset();
 	s.pending = false;			// アップロードは共有元が実施済み
+	s.uploaded = true;
 	s.valid = true;
 	m_SourcePaths[slot] = src.m_SourcePaths[srcSlot];
 
@@ -316,6 +350,16 @@ void MaterialTextures::Flush(ID3D12GraphicsCommandList* commandList)
 		src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
 		src.PlacedFootprint = s.footprint;
 
+		// 2回目以降の書き換えでは、テクスチャはシェーダー読み取り状態にいる
+		if (s.uploaded)
+		{
+			auto toCopy = CD3DX12_RESOURCE_BARRIER::Transition(
+				s.texture.Get(),
+				D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+				D3D12_RESOURCE_STATE_COPY_DEST);
+			commandList->ResourceBarrier(1, &toCopy);
+		}
+
 		commandList->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
 
 		auto barrier = CD3DX12_RESOURCE_BARRIER::Transition(
@@ -325,6 +369,7 @@ void MaterialTextures::Flush(ID3D12GraphicsCommandList* commandList)
 		commandList->ResourceBarrier(1, &barrier);
 
 		s.pending = false;	// ← コピーした時だけfalse
+		s.uploaded = true;
 		APP->DeferRelease(std::move(s.upload));
 	}
 }

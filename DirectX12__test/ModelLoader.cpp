@@ -17,6 +17,10 @@
 #include "Components.hpp"
 #include "MmdPhysics.hpp"
 #include "MaterialLibrary.hpp"
+#include <algorithm>
+#include <cmath>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace
 {
@@ -153,6 +157,70 @@ namespace
             }
         }
     }
+
+    // ---- アニメーションのキー ---- //
+    // assimp のチャンネルは、位置・回転・拡大縮小のキーの数と時刻がそれぞれ別。
+    // 位置のキーの数で回すと、位置が1つ・回転が30個のようなチャンネルで回転がほぼ全部捨てられる。
+    // 3つの時刻を全部集めて、それぞれの時刻で3つとも補間し直す
+
+    template<class TKey>
+    unsigned int FindKey(const TKey* keys, unsigned int count, double t)
+    {
+        unsigned int k = 0;
+        while (k + 1 < count && keys[k + 1].mTime <= t) ++k;
+        return k;
+    }
+
+    aiVector3D SampleVector(const aiVectorKey* keys, unsigned int count, double t, const aiVector3D& fallback)
+    {
+        if (count == 0) return fallback;
+        const unsigned int k = FindKey(keys, count, t);
+        if (k + 1 >= count || t <= keys[k].mTime) return keys[k].mValue;
+        const double span = keys[k + 1].mTime - keys[k].mTime;
+        const float f = span > 1e-9 ? static_cast<float>((t - keys[k].mTime) / span) : 0.0f;
+        return keys[k].mValue + (keys[k + 1].mValue - keys[k].mValue) * f;
+    }
+
+    aiQuaternion SampleQuat(const aiQuatKey* keys, unsigned int count, double t)
+    {
+        if (count == 0) return aiQuaternion();
+        const unsigned int k = FindKey(keys, count, t);
+        if (k + 1 >= count || t <= keys[k].mTime) return keys[k].mValue;
+        const double span = keys[k + 1].mTime - keys[k].mTime;
+        const float f = span > 1e-9 ? static_cast<float>((t - keys[k].mTime) / span) : 0.0f;
+        aiQuaternion out;
+        aiQuaternion::Interpolate(out, keys[k].mValue, keys[k + 1].mValue, f);
+        return out.Normalize();
+    }
+
+    BoneAnimationChannel BuildChannel(const aiNodeAnim* ch, float tickPerSecond)
+    {
+        BoneAnimationChannel channel;
+        channel.boneName = ch->mNodeName.C_Str();
+
+        std::vector<double> times;
+        times.reserve(ch->mNumPositionKeys + ch->mNumRotationKeys + ch->mNumScalingKeys);
+        for (unsigned int k = 0; k < ch->mNumPositionKeys; ++k) times.push_back(ch->mPositionKeys[k].mTime);
+        for (unsigned int k = 0; k < ch->mNumRotationKeys; ++k) times.push_back(ch->mRotationKeys[k].mTime);
+        for (unsigned int k = 0; k < ch->mNumScalingKeys; ++k)  times.push_back(ch->mScalingKeys[k].mTime);
+        std::sort(times.begin(), times.end());
+        times.erase(std::unique(times.begin(), times.end(),
+            [](double a, double b) { return std::abs(a - b) < 1e-6; }), times.end());
+
+        for (double t : times)
+        {
+            KeyFrame kf;
+            kf.time = static_cast<float>(t / tickPerSecond);
+            const aiVector3D p = SampleVector(ch->mPositionKeys, ch->mNumPositionKeys, t, aiVector3D(0.0f, 0.0f, 0.0f));
+            const aiQuaternion q = SampleQuat(ch->mRotationKeys, ch->mNumRotationKeys, t);
+            const aiVector3D sc = SampleVector(ch->mScalingKeys, ch->mNumScalingKeys, t, aiVector3D(1.0f, 1.0f, 1.0f));
+            kf.position = { p.x, p.y, p.z };
+            kf.rotation = { q.x, q.y, q.z, q.w };
+            kf.scale = { sc.x, sc.y, sc.z };
+            channel.keyFrames.push_back(kf);
+        }
+        return channel;
+    }
 }
 
 /*
@@ -237,6 +305,22 @@ ModelCpuData ModelLoader::ParseFile(const std::string& filepath, float scale)
         aiMatrix3x3 rootN(rootT);	// 法線 / 接線は平行移動を含めない
         rootN.Inverse().Transpose();
 
+        // メッシュを持っているノードの名前(メッシュ番号 → ノード名)。
+        // 骨のあるモデルに混じった骨なしのメッシュ(手の剣・顔・肩当てなど)は、
+        // 頂点がそのノードの空間で入っているので、ノードに付いて動かす必要がある
+        std::unordered_map<unsigned int, std::string> meshOwner;
+        if (hasBones && scene->mRootNode)
+        {
+            std::vector<const aiNode*> stack{ scene->mRootNode };
+            while (!stack.empty())
+            {
+                const aiNode* n = stack.back();
+                stack.pop_back();
+                for (unsigned int i = 0; i < n->mNumMeshes; ++i) meshOwner.emplace(n->mMeshes[i], n->mName.C_Str());
+                for (unsigned int i = 0; i < n->mNumChildren; ++i) stack.push_back(n->mChildren[i]);
+            }
+        }
+
         // メッシュの処理
         for (unsigned int meshIndex = 0; meshIndex < scene->mNumMeshes; ++meshIndex)
         {
@@ -314,6 +398,27 @@ ModelCpuData ModelLoader::ParseFile(const std::string& filepath, float scale)
                     const aiVertexWeight& weight = bone->mWeights[w];
                     const std::uint32_t vertexID = baseVertex + weight.mVertexId;
                     AddInfluence(out.skinData.infuences[vertexID], boneIndex, weight.mWeight);
+                }
+            }
+
+            // 骨なしのメッシュは、持ち主のノードを「重み 1 の骨」として付ける。
+            // オフセット行列は単位行列でよい(頂点がすでにノードのローカル空間にあるので、
+            // ノードのモデル空間の行列を掛けるだけで置き場所に行く)。
+            // 付けないと重みが 0 のまま描かれ、手に持つはずの剣や顔が足元に転がって出る
+            if (hasBones && mesh->mNumBones == 0)
+            {
+                auto owner = meshOwner.find(meshIndex);
+                if (owner != meshOwner.end())
+                {
+                    // 名前で引く表には入れない。同じノードが本物の骨でもあると、
+                    // 本物のオフセット行列とこちらの単位行列が取り違えられるため
+                    const std::uint16_t boneIndex = static_cast<std::uint16_t>(out.skinData.boneNames.size());
+                    out.skinData.boneNames.push_back(owner->second);
+                    out.skinData.offsetMatrices.push_back(ToFloat4x4(aiMatrix4x4()));
+                    for (unsigned int i = 0; i < mesh->mNumVertices; ++i)
+                    {
+                        AddInfluence(out.skinData.infuences[baseVertex + i], boneIndex, 1.0f);
+                    }
                 }
             }
 
@@ -568,6 +673,15 @@ ModelCpuData ModelLoader::ParseFile(const std::string& filepath, float scale)
 
             dst.emissive = emi;
 
+            // 拡散色(OBJ の Kd / FBX の DiffuseColor)。テクスチャが無いときだけ色として使う。
+            // テクスチャ付きの FBX は Kd が 0.8 などになっていることが多く、掛けると暗くなる
+            aiColor4D kd(1.0f, 1.0f, 1.0f, 1.0f);
+            if (diff.empty() && embDiff == nullptr &&
+                material->Get(AI_MATKEY_COLOR_DIFFUSE, kd) == AI_SUCCESS)
+            {
+                dst.diffuseColor = { kd.r, kd.g, kd.b, 1.0f };
+            }
+
             dst.diffuse = diff;
             dst.normal = nor;
             dst.metal = metal;
@@ -590,6 +704,72 @@ ModelCpuData ModelLoader::ParseFile(const std::string& filepath, float scale)
             dst.emissiveImage = embEmi;
         }
 
+        // ---- テクスチャの指定が無いマテリアルを、ファイル名の決まりで補う ---- //
+        // Quaternius などの FBX はマテリアルにテクスチャを書いておらず、
+        // 「<モデル名>_Texture.png」「<部品のノード名>_Texture.png」を横に置いて手で貼る前提になっている。
+        // 何もしないと全身が拡散色(灰色)のままになる
+        auto findConventional = [&](const std::string& stem) -> std::wstring
+            {
+                // "<名前>.png" までは見ない。同じ名前の無関係な画像(アイコンなど)を拾ってしまうため
+                for (const char* suffix : { "_Texture.png", "_texture.png" })
+                {
+                    const std::wstring p = findInFolders(std::filesystem::path(stem + suffix));
+                    if (!p.empty()) return p;
+                }
+                return L"";
+            };
+        auto hasDiffuse = [](const MaterialTextureSet& m) { return !m.diffuse.empty() || m.diffuseImage != nullptr; };
+
+        // 部品ごとのテクスチャ(手に持った剣だけ別の絵、など)。
+        // マテリアルを共有している部品もあるので、写しを作ってそのサブメッシュだけ付け替える
+        if (out.subMeshes.size() == scene->mNumMeshes && scene->mRootNode)
+        {
+            std::unordered_map<unsigned int, std::string> owners;
+            std::vector<const aiNode*> stack{ scene->mRootNode };
+            while (!stack.empty())
+            {
+                const aiNode* n = stack.back();
+                stack.pop_back();
+                for (unsigned int i = 0; i < n->mNumMeshes; ++i) owners.emplace(n->mMeshes[i], n->mName.C_Str());
+                for (unsigned int i = 0; i < n->mNumChildren; ++i) stack.push_back(n->mChildren[i]);
+            }
+
+            std::unordered_map<std::wstring, UINT> madeFor;	// テクスチャ → 作った写しの番号
+            for (unsigned int m = 0; m < scene->mNumMeshes; ++m)
+            {
+                auto& sub = out.subMeshes[m];
+                if (sub.materialIndex >= out.materials.size() || hasDiffuse(out.materials[sub.materialIndex])) continue;
+                auto owner = owners.find(m);
+                if (owner == owners.end()) continue;
+                const std::wstring tex = findConventional(owner->second);
+                if (tex.empty()) continue;
+
+                auto made = madeFor.find(tex);
+                if (made == madeFor.end())
+                {
+                    MaterialTextureSet copy = out.materials[sub.materialIndex];
+                    copy.name += "_" + owner->second;
+                    copy.diffuse = tex;
+                    copy.diffuseColor = { 1.0f, 1.0f, 1.0f, 1.0f };	// 絵に灰色を掛けて暗くしない
+                    out.materials.push_back(std::move(copy));
+                    made = madeFor.emplace(tex, static_cast<UINT>(out.materials.size() - 1)).first;
+                }
+                sub.materialIndex = made->second;
+            }
+        }
+
+        // 残りはモデル全体のテクスチャ(<モデル名>_Texture.png)
+        const std::wstring modelTex = findConventional(modelPath.stem().string());
+        if (!modelTex.empty())
+        {
+            for (auto& m : out.materials)
+            {
+                if (hasDiffuse(m)) continue;
+                m.diffuse = modelTex;
+                m.diffuseColor = { 1.0f, 1.0f, 1.0f, 1.0f };
+            }
+        }
+
         for (unsigned int a = 0; a < scene->mNumAnimations; ++a)
         {
             const aiAnimation* anim = scene->mAnimations[a];
@@ -601,28 +781,7 @@ ModelCpuData ModelLoader::ParseFile(const std::string& filepath, float scale)
             for (unsigned int c = 0; c < anim->mNumChannels; ++c)
             {
                 const aiNodeAnim* ch = anim->mChannels[c];
-                BoneAnimationChannel channel;
-                channel.boneName = ch->mNodeName.C_Str();
-
-                const unsigned int n = ch->mNumPositionKeys;
-                for (unsigned int k = 0; k < n; ++k)
-                {
-                    KeyFrame kf;
-                    kf.time = (float)(ch->mPositionKeys[k].mTime / clip.tickPerSecond);
-                    const auto& p = ch->mPositionKeys[k].mValue;
-                    kf.position = { p.x, p.y, p.z };
-
-                    const unsigned int rk = (k < ch->mNumRotationKeys) ? k : ch->mNumRotationKeys - 1;
-                    const auto& q = ch->mRotationKeys[rk].mValue;
-                    kf.rotation = { q.x, q.y, q.z, q.w };
-
-                    const unsigned int sk = (k < ch->mNumScalingKeys) ? k : ch->mNumScalingKeys - 1;
-                    const auto& s = ch->mScalingKeys[sk].mValue;
-                    kf.scale = { s.x, s.y, s.z };
-
-                    channel.keyFrames.push_back(kf);
-                }
-                clip.channels.push_back(std::move(channel));
+                clip.channels.push_back(BuildChannel(ch, clip.tickPerSecond));
             }
             out.clips.push_back(std::move(clip));
         }
@@ -738,8 +897,6 @@ ModelCpuData ModelLoader::ParseFile(const std::string& filepath, float scale)
         float s = v.boneWeights[0] + v.boneWeights[1] + v.boneWeights[2] + v.boneWeights[3];
         if (s > 0.01f) ++wv;
     }
-    LOG->LogInfo("verts_with_weight=" + std::to_string(wv) + "/" + std::to_string(out.vertices.size()));
-
     int matched = 0, total = 0;
     if (!out.clips.empty())
     {
@@ -747,7 +904,14 @@ ModelCpuData ModelLoader::ParseFile(const std::string& filepath, float scale)
         for (auto& ch : out.clips[0].channels)
             if (out.skeleton.nameToIndex.count(ch.boneName)) ++matched;
     }
-    LOG->LogInfo("matched_channels=" + std::to_string(matched) + "/" + std::to_string(total));
+
+    // 骨やアニメの対応を調べるためのログ。骨の無いモデルでも毎回2行出ると、
+    // 置物を並べたシーンでログが埋まるので、骨かアニメがあるときだけ出す
+    if (wv > 0 || total > 0)
+    {
+        LOG->LogInfo("verts_with_weight=" + std::to_string(wv) + "/" + std::to_string(out.vertices.size()));
+        LOG->LogInfo("matched_channels=" + std::to_string(matched) + "/" + std::to_string(total));
+    }
 
 	out.success = true;
     return out;
@@ -802,20 +966,7 @@ std::vector<AnimationClip> ModelLoader::LoadAnimationsOnly(const std::string& fi
         for (unsigned int c = 0; c < anim->mNumChannels; ++c)
         {
             const aiNodeAnim* ch = anim->mChannels[c];
-            BoneAnimationChannel channel;
-            channel.boneName = ch->mNodeName.C_Str();
-            for (unsigned int k = 0; k < ch->mNumPositionKeys; ++k)
-            {
-                KeyFrame kf;
-                kf.time = (float)(ch->mPositionKeys[k].mTime / clip.tickPerSecond);
-                const auto& p = ch->mPositionKeys[k].mValue; kf.position = { p.x,p.y,p.z };
-                const unsigned int rk = (k < ch->mNumRotationKeys) ? k : ch->mNumRotationKeys - 1;
-                const auto& q = ch->mRotationKeys[rk].mValue; kf.rotation = { q.x,q.y,q.z,q.w };
-                const unsigned int sk = (k < ch->mNumScalingKeys) ? k : ch->mNumScalingKeys - 1;
-                const auto& s = ch->mScalingKeys[sk].mValue; kf.scale = { s.x,s.y,s.z };
-                channel.keyFrames.push_back(kf);
-            }
-            clip.channels.push_back(std::move(channel));
+            clip.channels.push_back(BuildChannel(ch, clip.tickPerSecond));
         }
         clips.push_back(std::move(clip));
     }
@@ -1018,6 +1169,98 @@ void ModelLoader::ApplyPendingSubMaterials(MaterialComponent& mc)
     mc.pendingSubs.clear();
 }
 
+// ------------------------------------------------------------------ //
+//                  読み込んだモデルの使い回し                            //
+// ------------------------------------------------------------------ //
+// 同じファイルを Entity ごとに読むと、解析も GPU への転送もその数だけ走り、メモリも倍々に増える。
+// 骨もアニメも無いモデルに限り、メッシュとマテリアルを shared_ptr で共有する。
+// マテリアルを共有するので、インスペクタで1つの色を変えると同じモデル全部が変わる
+// (Unity の sharedMaterial と同じ扱い)。
+
+namespace
+{
+    struct S_SHARED_MODEL
+    {
+        std::shared_ptr<Mesh> mesh;
+        MaterialComponent material;
+    };
+
+    /// @brief 読み込み中に来た、同じファイルの依頼
+    struct S_MODEL_WAITER
+    {
+        World* world;
+        std::uint32_t entity;
+        Scene* scene;
+        bool applyDefaultTransformScale;
+    };
+
+    std::unordered_map<std::string, S_SHARED_MODEL> g_SharedModels;
+    std::unordered_map<std::string, std::vector<S_MODEL_WAITER>> g_WaitingModels;
+
+    // 骨やアニメがあって共有できないと分かったファイル。
+    // 覚えておかないと、同じモデルを何体も置いたときに1体ずつ順番に読むことになる
+    std::unordered_set<std::string> g_UnsharableModels;
+
+    /// @brief 新しく置いたときだけ、形式ごとの既定の大きさにする(シーン復元時は保存値を尊重)
+    void ApplyDefaultScale(World& world, std::uint32_t entity, const std::string& modelpath, bool apply)
+    {
+        if (!apply || !world.HasComponent<TransformComponent>(entity)) return;
+        auto& tr = world.GetComponent<TransformComponent>(entity);
+        if (modelpath.ends_with(".fbx"))      tr.scale = float3(0.01f, 0.01f, 0.01f);
+        else if (modelpath.ends_with(".pmx"))  tr.scale = float3(0.1f, 0.1f, 0.1f);
+        tr.RebuildWorld();
+    }
+
+    /// @brief 読み込み中に隠された設定を引き継いで MeshComponent を付ける
+    void AttachMesh(World& world, std::uint32_t entity, const std::shared_ptr<Mesh>& mesh, const std::string& modelpath)
+    {
+        MeshComponent meshc{ mesh };
+        meshc.FilePath = modelpath;
+        if (world.HasComponent<MeshComponent>(entity))
+            meshc.visible = world.GetComponent<MeshComponent>(entity).visible;
+        world.AddComponent<MeshComponent>(entity, meshc);
+    }
+
+    /// @brief シーンでマテリアルを上書きしている Entity は、共有すると上書きが全員に効いてしまう
+    bool HasMaterialOverride(World& world, std::uint32_t entity)
+    {
+        if (!world.HasComponent<MaterialComponent>(entity)) return false;
+        const auto& mc = world.GetComponent<MaterialComponent>(entity);
+        return !mc.pendingSubs.empty() || !mc.FilePath.empty() || !mc.RampFilePath.empty() ||
+            (!mc.shaderName.empty() && mc.shaderName != "Basic");
+    }
+
+    void ApplySharedModel(World& world, std::uint32_t entity, const std::string& modelpath,
+        const S_SHARED_MODEL& shared, bool applyDefaultTransformScale)
+    {
+        if (!world.IsEntityAlive(entity)) return;
+        ApplyDefaultScale(world, entity, modelpath, applyDefaultTransformScale);
+        AttachMesh(world, entity, shared.mesh, modelpath);
+        world.AddComponent<MaterialComponent>(entity, shared.material);
+    }
+
+    /// @brief 読み込みを担当した Entity が使えなかったとき、待っていた分に読み直してもらう
+    void RequeueWaiters(const std::string& modelpath)
+    {
+        auto it = g_WaitingModels.find(modelpath);
+        if (it == g_WaitingModels.end()) return;
+        auto waiters = std::move(it->second);
+        g_WaitingModels.erase(it);
+        for (const auto& w : waiters)
+        {
+            ModelLoader::PopulateModelEntity(*w.world, w.entity, modelpath, w.scene,
+                -1, false, {}, w.applyDefaultTransformScale);
+        }
+    }
+}
+
+void ModelLoader::ClearSharedModels()
+{
+    g_SharedModels.clear();
+    g_WaitingModels.clear();
+    g_UnsharableModels.clear();
+}
+
 void ModelLoader::PopulateModelEntity(
     World& world, std::uint32_t entity,
     const std::string& modelpath, Scene* scene,
@@ -1025,25 +1268,41 @@ void ModelLoader::PopulateModelEntity(
     const std::vector<std::string>& extraVmds,
     bool applyDefaultTransformScale)
 {
+    // 読み終わっている / 読み込み中なら、ファイルは読まずに結果を待つ
+    const bool canShare = !HasMaterialOverride(world, entity) && !g_UnsharableModels.count(modelpath);
+    if (canShare)
+    {
+        if (auto it = g_SharedModels.find(modelpath); it != g_SharedModels.end())
+        {
+            ApplySharedModel(world, entity, modelpath, it->second, applyDefaultTransformScale);
+            return;
+        }
+        if (auto it = g_WaitingModels.find(modelpath); it != g_WaitingModels.end())
+        {
+            it->second.push_back({ &world, entity, scene, applyDefaultTransformScale });
+            return;
+        }
+        g_WaitingModels[modelpath];   // この Entity が読む。あとから来た分はここに並ぶ
+    }
+
     AsyncLoader::Get().LoadModelAsync(modelpath, 1.0f,
-        [&world, entity, modelpath, scene, restoreClip, restorePlaying, extraVmds, applyDefaultTransformScale]
+        [&world, entity, modelpath, scene, restoreClip, restorePlaying, extraVmds, applyDefaultTransformScale, canShare]
         (ModelLoadResult result)
         {
-            if (!world.IsEntityAlive(entity) || !result.mesh) return;
-
-            // Transformスケール(新規スポーン時のみ設定。復元時は保存値を尊重)
-            if (applyDefaultTransformScale && world.HasComponent<TransformComponent>(entity))
+            if (!world.IsEntityAlive(entity) || !result.mesh)
             {
-                auto& tr = world.GetComponent<TransformComponent>(entity);
-                if (modelpath.ends_with(".fbx"))      tr.scale = float3(0.01f, 0.01f, 0.01f);
-                else if (modelpath.ends_with(".pmx"))  tr.scale = float3(0.1f, 0.1f, 0.1f);
-                tr.RebuildWorld();
+                if (canShare) RequeueWaiters(modelpath);
+                return;
             }
 
+            // 骨かアニメがあるモデルは Entity ごとに姿勢が違うので共有しない
+            const bool animated = !result.clips.empty() || !result.skinData.boneNames.empty();
+
+            // Transformスケール(新規スポーン時のみ設定。復元時は保存値を尊重)
+            ApplyDefaultScale(world, entity, modelpath, applyDefaultTransformScale);
+
             // Mesh
-            MeshComponent meshc{ result.mesh };
-            meshc.FilePath = modelpath;
-            world.AddComponent<MeshComponent>(entity, meshc);
+            AttachMesh(world, entity, result.mesh, modelpath);
 
             MaterialComponent mc{};
 
@@ -1110,7 +1369,7 @@ void ModelLoader::PopulateModelEntity(
                 an.playing = restorePlaying;
 
                 world.AddComponent<AnimatorComponent>(entity, std::move(an));
-                mc.shaderName = "SkinnedToon";
+                mc.shaderName = modelpath.ends_with(".pmx") ? "SkinnedToon" : "SkinnedPBR";
             }
 
             // --- シーン復元値の引き継ぎ---
@@ -1123,6 +1382,16 @@ void ModelLoader::PopulateModelEntity(
                 mc.FilePath = old.FilePath;
                 mc.RampFilePath = old.RampFilePath;
                 pending = old.pendingSubs;
+            }
+
+            // 骨のあるモデルに、骨なし用のシェーダー("Toon" など)を引き継ぐと、
+            // 頂点シェーダーがスキニングをせず T ポーズのまま固まる。
+            // 同じ見た目の Skinned 版があればそちらに差し替える
+            // (スクリプトが SetMesh で骨なしのモデルから差し替えたときに起きる)
+            if (animated && mc.shaderName.rfind("Skinned", 0) != 0 && mc.shaderName != "Genshin_Toon")
+            {
+                const std::string skinned = "Skinned" + mc.shaderName;
+                if (APP != nullptr && APP->HasShaderPass(skinned)) mc.shaderName = skinned;
             }
 
             // マテリアル
@@ -1148,5 +1417,30 @@ void ModelLoader::PopulateModelEntity(
             }
 
             world.AddComponent<MaterialComponent>(entity, mc);
+
+            if (!canShare) return;
+            if (animated)
+            {
+                // 共有しない。待っていた分はそれぞれ自分で読む(並べて読めるよう先に印を付ける)
+                g_UnsharableModels.insert(modelpath);
+                RequeueWaiters(modelpath);
+                return;
+            }
+
+            // 共有用に覚えて、待っていた Entity にも配る
+            S_SHARED_MODEL shared{ result.mesh, mc };
+            shared.material.pendingSubs.clear();
+            g_SharedModels[modelpath] = shared;
+
+            auto it = g_WaitingModels.find(modelpath);
+            if (it != g_WaitingModels.end())
+            {
+                auto waiters = std::move(it->second);
+                g_WaitingModels.erase(it);
+                for (const auto& w : waiters)
+                {
+                    ApplySharedModel(*w.world, w.entity, modelpath, shared, w.applyDefaultTransformScale);
+                }
+            }
         });
 }

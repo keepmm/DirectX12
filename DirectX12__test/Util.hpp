@@ -85,6 +85,84 @@ inline bool OpenFileDialog(std::wstring& out, const wchar_t* filter)
     return false;
 }
 
+inline void ApplyRayToonPreset(Material& m, const std::string& matName)
+{
+    auto hasAny = [&](std::initializer_list<const char*> keys) -> bool {
+        for (const char* k : keys)
+            if (matName.find(k) != std::string::npos) return true;
+        return false;
+    };
+
+    if (hasAny({ "顔", "face", "Face" }))
+    {
+        m.isFace       = true;
+        m.sssStrength  = 0.80f;
+        m.sssWrap      = 0.52f;
+        m.sssTrans     = 0.28f;
+        m.sssColor     = { 0.98f, 0.48f, 0.38f, 1.0f };
+        m.roughness    = 0.72f;
+        m.metallic     = 0.0f;
+        m.sheen        = 0.0f;
+        m.outlineWidth = 0.35f;
+    }
+    else if (hasAny({ "肌", "体", "首", "腕", "足", "脚", "手", "耳", "skin", "Skin", "body", "Body" }))
+    {
+        m.isFace       = false;
+        m.sssStrength  = 0.68f;
+        m.sssWrap      = 0.45f;
+        m.sssTrans     = 0.25f;
+        m.sssColor     = { 0.96f, 0.50f, 0.40f, 1.0f };
+        m.roughness    = 0.68f;
+        m.metallic     = 0.0f;
+        m.sheen        = 0.0f;
+    }
+    else if (hasAny({ "目", "瞳", "白目", "ハイライト", "eye", "Eye", "iris", "Iris", "highlight", "Highlight" }))
+    {
+        m.isFace           = true;
+        m.roughness        = 0.08f;
+        m.metallic         = 0.0f;
+        m.sssStrength      = 0.30f;
+        m.sssWrap          = 0.60f;
+        m.outlineWidth     = 0.0f;
+        if (hasAny({ "ハイライト", "highlight", "Highlight" }))
+        {
+            m.emissiveColor    = { 1.0f, 1.0f, 1.0f, 1.0f };
+            m.emissiveStrength = 1.6f;
+        }
+    }
+    else if (hasAny({ "髪", "ヘア", "前髪", "後髪", "横髪", "アホ毛", "ツインテ", "おさげ", "hair", "Hair" }))
+    {
+        m.isFace       = false;
+        m.roughness    = 0.36f;
+        m.metallic     = 0.05f;
+        m.sheen        = 0.95f;
+        m.sssStrength  = 0.40f;
+        m.sssWrap      = 0.42f;
+        m.sssTrans     = 0.32f;
+        m.sssColor     = { 1.0f, 0.72f, 0.42f, 1.0f };
+        m.rimColor     = { 1.0f, 0.92f, 0.78f, 1.0f };
+    }
+    else if (hasAny({ "金", "銀", "金属", "メタル", "バックル", "ボタン", "ヘッドホン", "マイク", "gold", "Gold", "silver", "Silver", "metal", "Metal" }))
+    {
+        m.roughness    = 0.24f;
+        m.metallic     = 0.78f;
+        m.sheen        = 0.25f;
+        m.sssStrength  = 0.0f;
+    }
+    else
+    {
+        // 衣装・リボン・袖・スカート・靴など：黒潰れを防ぎベルベット光沢とリムを付与
+        m.roughness    = 0.52f;
+        m.metallic     = 0.06f;
+        m.sheen        = 0.55f;
+        m.sssStrength  = 0.16f;
+        m.sssWrap      = 0.32f;
+        m.sssTrans     = 0.10f;
+        m.sssColor     = { 0.80f, 0.65f, 0.72f, 1.0f };
+        m.rimColor     = { 0.92f, 0.95f, 1.0f, 1.0f };
+    }
+}
+
 inline std::vector<std::shared_ptr<Material>> BuildMaterials(
     const ModelLoadResult& model, const std::string& shaderName)
 {
@@ -138,28 +216,8 @@ inline std::vector<std::shared_ptr<Material>> BuildMaterials(
 		m->baseColor = set.diffuseColor;
         m->baseColor.w = 1.0f;
 
-        // 肌系マテリアルは既定で SSS を有効化（PMX の日本語名 / FBX の英語名）
-        {
-            // set.name は UTF-8。/utf-8 オプションが無く素の "肌" は CP932 になるため、UTF-8 バイトを直接書く
-            static const char* kSkinKeys[] = {
-                "\xE8\x82\x8C",   // hada (肌)
-                "\xE9\xA1\x94",   // kao (顔)
-                "\xE4\xBD\x93",   // karada (体)
-                "skin", "Skin", "face", "Face", "body", "Body"
-            };
-            for (const char* key : kSkinKeys)
-            {
-                if (set.name.find(key) != std::string::npos)
-                {
-                    m->sssStrength = 0.6f;
-                    m->sssWrap     = 0.4f;
-                    m->sssTrans    = 0.15f;
-                    m->sssColor    = { 0.95f, 0.55f, 0.45f, 1.0f }; // 赤すぎない血色
-                    m->roughness   = 0.7f;                          // 肌はテカらせない
-                    break;
-                }
-            }
-        }
+        // 材質名から肌・顔・髪・瞳・金属・衣装の Ray-Toon 初期パラメータを自動分類
+        ApplyRayToonPreset(*m, set.name);
 
         // ---- ベースカラー(sRGB) ----
         {

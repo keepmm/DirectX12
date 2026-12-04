@@ -19,6 +19,7 @@ void ConstantBufferAllocator::Reset(UINT frameSlot)
 	}
 
 	m_Offset[frameSlot] = 0;
+	m_Overflowed[frameSlot] = false;
 }
 
 D3D12_GPU_VIRTUAL_ADDRESS ConstantBufferAllocator::Allocate(UINT frameSlot, const void* data, size_t size)
@@ -42,7 +43,11 @@ D3D12_GPU_VIRTUAL_ADDRESS ConstantBufferAllocator::Allocate(UINT frameSlot, cons
 	// リングが溢れたら確保失敗
 	if(m_Offset[frameSlot] + alignedSize > RING_BYTES)
 	{
-		LOG->LogError("ConstantBufferAllocator::Allocate: リングバッファが溢れました");
+		if (!m_Overflowed[frameSlot])
+		{
+			m_Overflowed[frameSlot] = true;
+			LOG->LogError("ConstantBufferAllocator::Allocate: リングバッファが溢れました(このフレームの残りの描画は飛ばします)");
+		}
 		return 0;
 	}
 

@@ -79,6 +79,13 @@ struct KawaiiPlanarCollider
 	float3 normal{ 0.0f,1.0f,0.0f };
 };
 
+/// @brief 隣接チェーン間の横方向リンク（スカート・髪の割れ防止）
+struct KawaiiCrossLink
+{
+	std::string boneA;
+	std::string boneB;
+};
+
 /// @brief ソルバに渡す設定一式（KawaiiPhysicsComponent が保持する）
 struct KawaiiPhysicsSettings
 {
@@ -86,6 +93,7 @@ struct KawaiiPhysicsSettings
 	std::vector<KawaiiSphereCollider> spheres;
 	std::vector<KawaiiCapsuleCollider> capsules;
 	std::vector<KawaiiPlanarCollider> planars;
+	std::vector<KawaiiCrossLink>      crossLinks;	// PMX の横ジョイント等から生成される横拘束
 
 	// 揺らしてよいボーン名。空なら制限なし（ルートの全子孫を辿る）。
 	// 自動生成時は PMX が物理演算指定したボーンだけをここに入れるので、
@@ -94,7 +102,14 @@ struct KawaiiPhysicsSettings
 
 	float3 gravity{ 0.0f, -9.8f, 0.0f };
 	float3 wind{ 0.0f, 0.0f, 0.0f };
+	float  windTurbulence = 0.6f;	// 風の脈動・乱流の強さ（0=一定風）
+	float  windFrequency = 2.5f;	// 風のゆらぎ周波数(Hz相当)
 	float  timeScale = 1.0f;
+
+	// 横リンクの硬さ（0=無効 1=自然長へ即時補正）
+	float  crossLinkStiffness = 0.5f;
+	// バインド姿勢でこの距離以内にある別チェーンのボーン同士も自動で横リンクする（0で無効）
+	float  autoCrossLinkDistance = 0.0f;
 
 	// コリジョン → 角度制限 → 長さ拘束 の反復回数。
 	// 1 回だと長さ拘束がコリジョンを押し戻して貫通が残る。
@@ -124,7 +139,7 @@ public:
 	/// @brief デバッグ描画用: 解決済みの平面コリジョン（ワールド座標）
 	struct DebugPlane { float3 origin; float3 normal; };
 	/// @brief デバッグ描画用: チェーンの1区間（親→子、ワールド座標）
-	struct DebugSegment { float3 a; float3 b; bool anchor; };
+	struct DebugSegment { float3 a; float3 b; bool anchor; bool crossLink = false; };
 
 	const std::vector<DebugSphere>& GetDebugSpheres()  const noexcept { return m_ResolvedSpheres; }
 	const std::vector<DebugCapsule>& GetDebugCapsules() const noexcept { return m_ResolvedCapsules; }
@@ -175,7 +190,18 @@ private:
 		const std::vector<DirectX::XMMATRIX>& global,
 		const KawaiiPhysicsSettings& settings);
 
-	void SolveCollision(const Node& node, DirectX::XMVECTOR& pos) const;
+	/// @brief 解決済みの横リンク（m_Nodes 上の添字ペアとバインド時の自然長）
+	struct CrossLinkNode
+	{
+		int   nodeA = -1;
+		int   nodeB = -1;
+		float restLength = 0.0f;
+	};
+
+	/// @brief 親→子のボーン線分に対してコリジョンを解決する
+	void SolveCollision(const Node& node, DirectX::FXMVECTOR parentLoc, DirectX::XMVECTOR& pos) const;
+
+	std::vector<CrossLinkNode> m_CrossLinks;
 
 	std::vector<Node> m_Nodes;
 	// スケルトンの子リストと、チェーンが制御しているボーンの印。
@@ -191,6 +217,8 @@ private:
 	bool   m_Dirty = true;
 	bool   m_NeedsResync = true;
 	float  m_PrevDt = 0.0f;
+	float  m_WindTime = 0.0f;	// 風ゆらぎ用の累積時間(秒)
+	float  m_BuiltAutoCrossLinkDist = -1.0f;
 	DirectX::XMFLOAT4X4 m_PrevWorld{};
 	bool   m_HasPrevWorld = false;
 };
@@ -251,6 +279,10 @@ inline std::string KawaiiSerialize(const KawaiiPhysicsSettings& s)
 		o << "plane" << SEP << c.bone << SEP << c.offset.x << SEP << c.offset.y << SEP
 			<< c.offset.z << SEP << c.normal.x << SEP << c.normal.y << SEP << c.normal.z << EOL;
 	}
+	for (const auto& xl : s.crossLinks)
+	{
+		o << "xlink" << SEP << xl.boneA << SEP << xl.boneB << EOL;
+	}
 	return o.str();
 }
 
@@ -262,6 +294,7 @@ inline void KawaiiDeserialize(const std::string& text, KawaiiPhysicsSettings& s)
 	s.spheres.clear();
 	s.capsules.clear();
 	s.planars.clear();
+	s.crossLinks.clear();
 	s.simulatedBones.clear();
 
 	std::istringstream in(text);
@@ -320,6 +353,14 @@ inline void KawaiiDeserialize(const std::string& text, KawaiiPhysicsSettings& s)
 			c.offset.x = num(); c.offset.y = num(); c.offset.z = num();
 			c.normal.x = num(); c.normal.y = num(); c.normal.z = num();
 			s.planars.push_back(c);
+		}
+		else if (tag == "xlink")
+		{
+			KawaiiCrossLink xl{};
+			xl.boneA = field();
+			xl.boneB = field();
+			if (!xl.boneA.empty() && !xl.boneB.empty())
+				s.crossLinks.push_back(xl);
 		}
 	}
 }

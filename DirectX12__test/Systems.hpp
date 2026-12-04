@@ -16,7 +16,9 @@
 #include "Debug.hpp"
 #include "imguiinit.hpp"
 #include "Animator.hpp"
+#include <algorithm>
 #include <chrono>
+#include <deque>
 #include "DirectX.hpp"
 #include "d3dx12.h"
 #include "Time.hpp"
@@ -509,98 +511,191 @@ public:
 		_In_ float screenW,
 		_In_ float screenH)
 	{
+		// 作り直した文字の古いメッシュは、GPU が使い終わったころに捨てる(遅延解放)。
+		// Draw はエディタとゲーム画面で1フレームに2回呼ばれることがあるので、
+		// フレーム数ではなく Draw の回数で数え、余裕を見て 8 回あとにする
+		++m_DrawCount;
+		while (!m_Retired.empty() && m_DrawCount - m_Retired.front().drawCount > 8)
+		{
+			m_Retired.pop_front();
+		}
+
 		// スクリーン正射影
 		float4x4 view, proj;
 		DirectX::XMStoreFloat4x4(&view, DirectX::XMMatrixIdentity());
 		DirectX::XMStoreFloat4x4(&proj, DirectX::XMMatrixOrthographicOffCenterLH(
 			0,screenW,screenH,0,0.0f,1.0f));
 
-		world.Each<RectTransformComponent, UIImageComponent>(
-			[&](Entity e, RectTransformComponent& rt, UIImageComponent& img)
-			{
-				if (!img.visible) return;
-
-				// マテリアルの遅延生成。
-				// テクスチャが無くても Init() の既定(2x2白)を色で塗って板として使う
-				if (!img.material)
-				{
-					auto mat = std::make_shared<Material>();
-					mat->Init();
-					if (!img.texturePath.empty())
-					{
-						mat->SetTextureFromFile(Utf8ToWide(img.texturePath));
-					}
-					img.material = mat;
-					img.uploadedColor = COLOR{ -1.0f, -1.0f, -1.0f, -1.0f };   // 次で必ず塗る
-				}
-
-				if (!img.material) return;
-
-				// 単色運用のときだけ塗り替える。画像がある場合は色を掛けられない
-				if (img.texturePath.empty())
-				{
-					// UIButton が無いエンティティは runtimeColor が更新されないので color を使う
-					const COLOR& want = world.HasComponent<UIButtonComponent>(e)
-						? img.runtimeColor : img.color;
-
-					if (want.x != img.uploadedColor.x || want.y != img.uploadedColor.y ||
-						want.z != img.uploadedColor.z || want.w != img.uploadedColor.w)
-					{
-						img.material->SetSolidColor(want);
-						img.uploadedColor = want;
-					}
-				}
-
-				// RectTransform -> ピクセル空間world座標
-				// quad は左上座標 + 半サイズで中心に置く
-				const float w = rt.SizeDelta.x;
-				const float h = rt.SizeDelta.y;
-				const float cx = rt.AnchoredPosition.x + w * 0.5f;
-				const float cy = rt.AnchoredPosition.y + h * 0.5f;
-				float4x4 worldf;
-				DirectX::XMStoreFloat4x4(&worldf,
-					DirectX::XMMatrixScaling(w, h, 1.0f) * DirectX::XMMatrixTranslation(cx, cy, 0.0f));
-
-				img.material->Apply(
-					ctx.CommandList, worldf, view, proj, false,
-					ctx.frameIndex, ctx.cbAllocator,"",
-					uiPso);
-
-				quad.Draw(ctx.CommandList);
-			});
-
-		// text描画
+		// ---- 1) 書き換わった文字列に出てくる新しい字を、先にまとめて焼く ---- //
+		// アトラス画像の差し替えは描画中だと壊れるので GPU を待つ必要がある。
+		// 描きながら1つずつやると待ちが何度も入るので、ここで1フレーム1回にまとめる
+		std::vector<FontAtlas*> dirtyAtlases;
 		world.Each<RectTransformComponent, UITextComponent>(
-			[&](Entity, RectTransformComponent& rt, UITextComponent& txt)
+			[&](Entity, RectTransformComponent&, UITextComponent& txt)
 			{
 				if (!txt.visible) return;
+				if (txt.mesh && !txt.isDirty && txt.text == txt._lastText) return;
 
 				FontAtlas* atlas = FontLibrary::Get(txt.fontPath);
-				if (!atlas) return;
-
-				if (!txt.mesh) txt.mesh = std::make_shared<Mesh>();
-
-				// 文字が変わった時だけメッシュ再構築（fontSizeは含めない）
-				if (txt.isDirty || txt.text != txt._lastText)
+				if (atlas && atlas->EnsureGlyphs(txt.text) &&
+					std::find(dirtyAtlases.begin(), dirtyAtlases.end(), atlas) == dirtyAtlases.end())
 				{
-					APP->WaitForGPUIdle();
-					atlas->BuildTextMesh(*txt.mesh, txt.text, txt.color);
-					txt._lastText = txt.text;
-					txt.isDirty = false;
+					dirtyAtlases.push_back(atlas);
 				}
-
-				// fontSize はワールドのスケールで効かせる（再ベイク・再構築なし＝軽い）
-				const float s = txt.fontSize / atlas->RefHeight();
-				float4x4 worldf;
-				DirectX::XMStoreFloat4x4(&worldf,
-					DirectX::XMMatrixScaling(s, s, 1.0f) *
-					DirectX::XMMatrixTranslation(rt.AnchoredPosition.x, rt.AnchoredPosition.y, 0.0f));
-
-				atlas->GetMaterial().Apply(ctx.CommandList, worldf, view, proj, false,
-					 ctx.frameIndex, ctx.cbAllocator,"",uiPso);
-				txt.mesh->Draw(ctx.CommandList);
 			});
+		if (!dirtyAtlases.empty())
+		{
+			APP->WaitForGPUIdle();
+			for (FontAtlas* atlas : dirtyAtlases) atlas->UploadAtlas();
+		}
+
+		// ---- 2) 画像と文字を合わせて、作った順(Entity 番号の小さい順)に描く ---- //
+		// 部品の置き場は unordered_map なので、そのまま回すと順番が決まらず、
+		// 重ねた画像の前後がハッシュの都合で入れ替わる。番号は作った順に増えるので、
+		// シーンファイルの並び順(=アウトライナーの順)で後ろの物ほど手前に出る
+		struct S_UI_ITEM
+		{
+			Entity entity;
+			bool isText;
+		};
+		std::vector<S_UI_ITEM> items;
+		world.Each<RectTransformComponent, UIImageComponent>(
+			[&](Entity e, RectTransformComponent&, UIImageComponent& img)
+			{
+				if (img.visible) items.push_back({ e, false });
+			});
+		world.Each<RectTransformComponent, UITextComponent>(
+			[&](Entity e, RectTransformComponent&, UITextComponent& txt)
+			{
+				if (txt.visible) items.push_back({ e, true });
+			});
+		std::sort(items.begin(), items.end(),
+			[](const S_UI_ITEM& a, const S_UI_ITEM& b) { return a.entity < b.entity; });
+
+		for (const S_UI_ITEM& item : items)
+		{
+			auto& rt = world.GetComponent<RectTransformComponent>(item.entity);
+			if (item.isText)
+			{
+				DrawUIText(rt, world.GetComponent<UITextComponent>(item.entity), ctx, view, proj, uiPso);
+			}
+			else
+			{
+				DrawUIImage(world, item.entity, rt, world.GetComponent<UIImageComponent>(item.entity),
+					ctx, quad, view, proj, uiPso);
+			}
+		}
 	}
+
+private:
+	void DrawUIImage(
+		World& world, Entity e, RectTransformComponent& rt, UIImageComponent& img,
+		const RenderContext& ctx, Mesh& quad, const float4x4& view, const float4x4& proj,
+		ID3D12PipelineState* uiPso)
+	{
+		// 画像が差し替えられたら作り直す。前の画像は描画中かもしれないので GPU を待つ。
+		// 待ちが入るので、毎フレーム差し替えるような使い方はしないこと
+		if (img.material && img.loadedPath != img.texturePath)
+		{
+			APP->WaitForGPUIdle();
+			img.material.reset();
+		}
+
+		// マテリアルの遅延生成。
+		// テクスチャが無くても Init() の既定(2x2白)を色で塗って板として使う
+		if (!img.material)
+		{
+			auto mat = std::make_shared<Material>();
+			mat->Init();
+			if (!img.texturePath.empty())
+			{
+				mat->SetTextureFromFile(Utf8ToWide(img.texturePath));
+			}
+			img.material = mat;
+			img.loadedPath = img.texturePath;
+			img.uploadedColor = COLOR{ -1.0f, -1.0f, -1.0f, -1.0f };   // 次で必ず塗る
+		}
+
+		if (!img.material) return;
+
+		// 単色運用のときだけ塗り替える。画像がある場合は色を掛けられない
+		if (img.texturePath.empty())
+		{
+			// UIButton が無いエンティティは runtimeColor が更新されないので color を使う
+			const COLOR& want = world.HasComponent<UIButtonComponent>(e)
+				? img.runtimeColor : img.color;
+
+			if (want.x != img.uploadedColor.x || want.y != img.uploadedColor.y ||
+				want.z != img.uploadedColor.z || want.w != img.uploadedColor.w)
+			{
+				img.material->SetSolidColor(want);
+				img.uploadedColor = want;
+			}
+		}
+
+		// RectTransform -> ピクセル空間world座標
+		// quad は左上座標 + 半サイズで中心に置く
+		const float w = rt.SizeDelta.x;
+		const float h = rt.SizeDelta.y;
+		const float cx = rt.AnchoredPosition.x + w * 0.5f;
+		const float cy = rt.AnchoredPosition.y + h * 0.5f;
+		float4x4 worldf;
+		DirectX::XMStoreFloat4x4(&worldf,
+			DirectX::XMMatrixScaling(w, h, 1.0f) * DirectX::XMMatrixTranslation(cx, cy, 0.0f));
+
+		img.material->Apply(
+			ctx.CommandList, worldf, view, proj, false,
+			ctx.frameIndex, ctx.cbAllocator,"",
+			uiPso);
+
+		quad.Draw(ctx.CommandList);
+	}
+
+	void DrawUIText(
+		RectTransformComponent& rt, UITextComponent& txt,
+		const RenderContext& ctx, const float4x4& view, const float4x4& proj,
+		ID3D12PipelineState* uiPso)
+	{
+		FontAtlas* atlas = FontLibrary::Get(txt.fontPath);
+		if (!atlas) return;
+
+		// 文字が変わった時だけメッシュを作り直す（fontSizeは含めない）。
+		// 今のメッシュは前のフレームの描画で使われているかもしれないので、上書きせず
+		// 新しいメッシュに作り、古い方は m_Retired に預けて後で捨てる。
+		// こうすると GPU を待たずに済む(待つと文字が変わるたびにフレームが止まる)
+		if (!txt.mesh || txt.isDirty || txt.text != txt._lastText)
+		{
+			if (txt.mesh) m_Retired.push_back({ m_DrawCount, txt.mesh });
+			txt.mesh = std::make_shared<Mesh>();
+			atlas->BuildTextMesh(*txt.mesh, txt.text, txt.color);
+			txt._width = atlas->Measure(txt.text).x;
+			txt._lastText = txt.text;
+			txt.isDirty = false;
+		}
+
+		// fontSize はワールドのスケールで効かせる（再ベイク・再構築なし＝軽い）
+		const float s = txt.fontSize / atlas->RefHeight();
+
+		// 揃え。中央なら幅の半分、右なら幅ぶん左へずらす
+		const float x = rt.AnchoredPosition.x - txt._width * s * 0.5f * static_cast<float>(txt.alignment);
+
+		float4x4 worldf;
+		DirectX::XMStoreFloat4x4(&worldf,
+			DirectX::XMMatrixScaling(s, s, 1.0f) *
+			DirectX::XMMatrixTranslation(x, rt.AnchoredPosition.y, 0.0f));
+
+		atlas->GetMaterial().Apply(ctx.CommandList, worldf, view, proj, false,
+			 ctx.frameIndex, ctx.cbAllocator,"",uiPso);
+		txt.mesh->Draw(ctx.CommandList);
+	}
+
+	struct S_RETIRED_MESH
+	{
+		std::uint64_t drawCount;		// 預けたときの Draw の回数
+		std::shared_ptr<Mesh> mesh;
+	};
+	std::deque<S_RETIRED_MESH> m_Retired;
+	std::uint64_t m_DrawCount = 0;
 };
 
 class AudioSystem
@@ -842,7 +937,7 @@ public:
 		world.Each<TransformComponent, MeshComponent>(
 			[&](Entity e, TransformComponent& tr, MeshComponent& mc)
 			{
-				if (!mc.mesh) return;
+				if (!mc.mesh || !mc.visible) return;
 
 				// スキンメッシュ用の骨パレット。渡さないとキャラの影が
 				// バインドポーズのまま固まる
@@ -869,7 +964,18 @@ public:
 
 				auto b1 = ctx.cbAllocator->Allocate(slot, &obj, sizeof(obj));
 				if (b1) cmd->SetGraphicsRootConstantBufferView(1, b1);
-				mc.mesh->Draw(cmd);
+				// 隠したサブメッシュの影も落とさない(隠した剣の影だけ地面に残るのを防ぐ)
+				if (mc.hiddenSubMeshes != 0 && mc.mesh->GetSubMeshCount() > 0)
+				{
+					for (UINT s = 0; s < mc.mesh->GetSubMeshCount(); ++s)
+					{
+						if (!mc.IsSubMeshHidden(s)) mc.mesh->DrawSubMesh(cmd, s);
+					}
+				}
+				else
+				{
+					mc.mesh->Draw(cmd);
+				}
 			});
 	}
 };
@@ -1006,6 +1112,36 @@ public:
 					}
 				}
 
+				// ---- クロスフェード ---- //
+				// 切り替え元のクリップも進めておく(止めたまま混ぜると、歩きの途中で足が固まって見える)
+				const AnimationClip* fadeFrom = nullptr;
+				float fadeWeight = 1.0f;
+				if (an.fadeFromClip >= 0 && an.fadeFromClip < (int)an.clips.size() && an.fadeDuration > 0.0f)
+				{
+					an.fadeElapsed += dt;
+					fadeWeight = an.fadeElapsed / an.fadeDuration;
+					if (fadeWeight >= 1.0f)
+					{
+						an.fadeFromClip = -1;
+						fadeWeight = 1.0f;
+					}
+					else
+					{
+						fadeFrom = &an.clips[an.fadeFromClip];
+						an.fadeFromTime += dt * an.speed;
+						if (fadeFrom->duration > 0.0f && an.fadeFromTime > fadeFrom->duration)
+						{
+							an.fadeFromTime = an.loop ? fmodf(an.fadeFromTime, fadeFrom->duration) : fadeFrom->duration;
+						}
+						// 等速で混ぜると切り替えの頭と終わりが角張るので、なめらかな曲線(smoothstep)にする
+						fadeWeight = fadeWeight * fadeWeight * (3.0f - 2.0f * fadeWeight);
+					}
+				}
+				else
+				{
+					an.fadeFromClip = -1;
+				}
+
 				MmdPhysics* phys = nullptr;
 				if (world.HasComponent<MmdPhysicsComponent>(e))
 					phys = world.GetComponent<MmdPhysicsComponent>(e).impl.get();
@@ -1049,7 +1185,8 @@ public:
 				// スライダーをドラッグしている間はFK/IKのみ(物理を進めない)
 				ComputePalette(an.skeleton, an.skinData, clip, an.time, an.palette,
 					nullptr, dt,
-					an.scrubbing ? nullptr : kawaii, kawaiiSettings, entityWorld);
+					an.scrubbing ? nullptr : kawaii, kawaiiSettings, entityWorld,
+					fadeFrom, an.fadeFromTime, fadeWeight, &an.nodeGlobals);
 
 				// 表情モーフをVMDから駆動する。
 				// morphClip が有効ならそちらを使う(体と表情でVMDが別のケース)

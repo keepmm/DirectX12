@@ -128,10 +128,25 @@ struct MeshComponent
 	std::string FilePath;
 	float scale = 1.0f;
 
+	/// @brief false の間は描画も影も出さない(Transform や当たり判定はそのまま)
+	/// @note スケール0で隠すと描画自体は走り、1回ごとに定数バッファを使ってしまう
+	bool visible = true;
+
+	/// @brief このエンティティだけ色を寄せる(被弾の赤い点滅など)。xyz が色、w が強さ(0 で無効)
+	/// @note 実行中にスクリプトから変える値なので保存しない。マテリアルは他と共有したままでよい
+	COLOR tint{ 0.0f, 0.0f, 0.0f, 0.0f };
+
+	/// @brief 描かないサブメッシュ(ビットが立っている番号)。先頭 64 個まで
+	/// @note モデルに最初から付いている剣を隠して別の武器を持たせる、などに使う。
+	///       実行中にスクリプトから変える値なので保存しない
+	std::uint64_t hiddenSubMeshes = 0;
+	bool IsSubMeshHidden(unsigned int s) const { return s < 64 && ((hiddenSubMeshes >> s) & 1ull) != 0; }
+
 	void Reflect(FieldList& f)
 	{
 		f.Add("FilePath", FilePath);
 		f.AddRange("Scale", scale, 0.01f, 100.0f);
+		f.Add("Visible", visible);
 
 		std::string name = "Mesh";
 		f.AddTexture(name, FilePath, mesh);
@@ -176,7 +191,7 @@ struct MaterialComponent
 
 	std::string FilePath;
 	std::string RampFilePath;
-	std::string shaderName = "Basic";
+	std::string shaderName = "PBR";
 	std::vector<SubMaterialRestore> pendingSubs;
 
 	void Reflect(FieldList& f)
@@ -397,6 +412,41 @@ struct DepthOfFieldComponent
 	}
 };
 
+// 3D空間フォグ（距離減衰＋高さフォグ＋太陽光Mie散乱＋空気ゆらぎノイズ）
+struct SpatialFogComponent
+{
+	bool  enabled           = true;
+	COLOR fogColor          = { 0.76f, 0.83f, 0.96f, 1.0f }; // 空間の基本フォグ色
+	float density           = 0.020f; // 全体のフォグ濃度
+	float startDistance     = 3.0f;   // キャラ手前をクリアに保つ開始距離
+	float heightFalloff     = 0.18f;  // 高さによる減衰率
+	float baseHeight        = 0.0f;   // フォグが溜まる基準Y座標
+	COLOR inscatteringColor = { 1.0f, 0.90f, 0.72f, 1.0f }; // 逆光時の温かい散乱光色
+	float inscatteringIntensity = 0.70f; // 光の滲み強度
+	float anisotropy        = 0.62f;  // 前方散乱の鋭さ(Henyey-Greenstein g)
+	float maxOpacity        = 0.88f;  // フォグの最大不透明度
+	float noiseAmount       = 0.25f;  // 空間の空気感ノイズ強度
+	float noiseScale        = 0.12f;  // ノイズの空間スケール
+	float windSpeed         = 0.35f;  // 空気の流れ速度
+
+	void Reflect(FieldList& f)
+	{
+		f.Add("Enabled", enabled);
+		f.Add("FogColor", fogColor);
+		f.AddRange("Density", density, 0.0f, 0.3f);
+		f.AddRange("StartDistance", startDistance, 0.0f, 50.0f);
+		f.AddRange("HeightFalloff", heightFalloff, 0.001f, 2.0f);
+		f.AddRange("BaseHeight", baseHeight, -20.0f, 50.0f);
+		f.Add("InscatteringColor", inscatteringColor);
+		f.AddRange("InscatteringIntensity", inscatteringIntensity, 0.0f, 3.0f);
+		f.AddRange("Anisotropy", anisotropy, 0.0f, 0.95f);
+		f.AddRange("MaxOpacity", maxOpacity, 0.0f, 1.0f);
+		f.AddRange("NoiseAmount", noiseAmount, 0.0f, 1.0f);
+		f.AddRange("NoiseScale", noiseScale, 0.01f, 1.0f);
+		f.AddRange("WindSpeed", windSpeed, 0.0f, 5.0f);
+	}
+};
+
 // このEntityに当たるライトを、影響の強い順に上位N灯へ絞る。
 // キャラのように小さく、多灯が集中する対象向け。
 // ステージのような巨大メッシュに付けると、遠い側の面が暗くなるので付けない
@@ -539,6 +589,11 @@ struct ScriptComponent
 
 	std::unordered_map<std::string, std::vector<FieldDesc>>                        fieldDescs; // 表示用メタ
 	std::unordered_map<std::string, std::unordered_map<std::string, FieldValue>>   values;     // 値
+
+	/// @brief 再生中にインスペクタで値が変わった
+	/// @note 再生中は毎フレーム values を流し込まない(スクリプトが変えた値が戻るため)。
+	///       インスペクタで触ったときだけ、これを立てて1回流し込む
+	bool valuesDirty = false;
 };
 
 struct CanvasComponent
@@ -623,6 +678,8 @@ struct UIImageComponent
 	COLOR runtimeColor{ 1.0f, 1.0f, 1.0f, 1.0f };
 	// 実際にテクスチャへ書いた色。変化したときだけ塗り直すための記録
 	COLOR uploadedColor{ -1.0f, -1.0f, -1.0f, -1.0f };
+	// material を作ったときの texturePath。食い違ったら画像を読み直す(非シリアライズ)
+	std::string loadedPath;
 
 	void Reflect(FieldList& f)
 	{
@@ -645,8 +702,13 @@ struct UITextComponent
 	COLOR color{ 1.0f, 1.0f, 1.0f, 1.0f };
 	std::shared_ptr<Mesh> mesh;
 
+	/// @brief 横の揃え。0:左 1:中央 2:右(AnchoredPosition.x が基準)
+	int alignment = 0;
+
 	bool isDirty = true;
 	std::string _lastText;
+	// 文字列の幅(フォントの基準サイズでのピクセル)。揃えに使う(非シリアライズ)
+	float _width = 0.0f;
 
 	void Reflect(FieldList& f)
 	{
@@ -655,6 +717,7 @@ struct UITextComponent
 		f.Add("FontPath", fontPath);
 		f.AddRange("FontSize", fontSize, 1.0f, 200.0f);
 		f.Add("Color", color);
+		f.AddEnum("Alignment", alignment, { "Left", "Center", "Right" });
 
 		f.AddFont("Font", fontPath);
 	}
@@ -742,6 +805,19 @@ struct AnimatorComponent
 	// ボーン用とは別のクリップを指定できるようにしている。
 	int morphClip = -1;
 
+	// ---- クロスフェード(実行時だけ。保存しない) ---- //
+	// Play で切り替えたとき、前のクリップの姿勢から fadeTime 秒かけて新しいクリップへ寄せる。
+	// 0 なら今まで通り一瞬で切り替わる(エディタでクリップを選んだときなど)
+	float fadeTime = 0.0f;
+	int   fadeFromClip = -1;		// 切り替え元(-1 なら混ぜていない)
+	float fadeFromTime = 0.0f;		// 切り替え元の再生位置。混ぜている間も進める
+	float fadeElapsed = 0.0f;
+	float fadeDuration = 0.0f;
+
+	// ノードごとのモデル空間の行列(AnimatorSystem が毎フレーム書く)。
+	// skeleton.nodes と同じ並び。手に武器を持たせるときなどに使う
+	std::vector<float4x4> nodeGlobals;
+
 	/// @brief 名前でクリップを切り替える
 	/// @param restart 同じクリップでも最初から再生し直すか
 	/// @return 見つかって切り替えたら true(名前が無ければ false)
@@ -753,6 +829,20 @@ struct AnimatorComponent
 
 			// 同じものが流れている途中なら触らない(毎フレーム呼ばれても先頭に戻らない)
 			if (!restart && currentClip == static_cast<int>(i) && playing) return true;
+
+			// 今の姿勢を切り替え元として覚えておく。
+			// 同じクリップを頭から流し直すとき(連続攻撃など)も、前の位置から寄せる
+			if (fadeTime > 0.0f && currentClip >= 0 && currentClip < static_cast<int>(clips.size()))
+			{
+				fadeFromClip = currentClip;
+				fadeFromTime = time;
+				fadeElapsed = 0.0f;
+				fadeDuration = fadeTime;
+			}
+			else
+			{
+				fadeFromClip = -1;
+			}
 
 			currentClip = static_cast<int>(i);
 			currentClipName = name;
@@ -780,6 +870,35 @@ struct AnimatorComponent
 		static const std::string empty;
 		if (currentClip < 0 || currentClip >= static_cast<int>(clips.size())) return empty;
 		return clips[currentClip].name;
+	}
+
+	/// @brief 名前の一部が一致するクリップの名前(無ければ空)
+	const std::string& FindClipLike(const std::string& part) const
+	{
+		static const std::string empty;
+		for (const auto& c : clips)
+		{
+			if (c.name.find(part) != std::string::npos) return c.name;
+		}
+		return empty;
+	}
+
+	/// @brief いまのクリップを最後まで流し終えたか(ループしないクリップ用)
+	bool Finished() const
+	{
+		return !loop && !playing;
+	}
+
+	/// @brief ノードのモデル空間の行列を取り出す(まだ計算していない・名前が無ければ false)
+	/// @note Entity のワールド行列を後ろから掛ければワールド空間になる
+	bool GetNodeMatrix(const std::string& nodeName, float4x4& out) const
+	{
+		auto it = skeleton.nameToIndex.find(nodeName);
+		if (it == skeleton.nameToIndex.end()) return false;
+		const size_t i = static_cast<size_t>(it->second);
+		if (i >= nodeGlobals.size()) return false;
+		out = nodeGlobals[i];
+		return true;
 	}
 
 	void Reflect(FieldList& f)
@@ -824,6 +943,10 @@ struct KawaiiPhysicsComponent
 		f.Add("DebugDraw", debugDraw);
 		f.Add("Gravity", settings.gravity);
 		f.Add("Wind", settings.wind);
+		f.AddRange("WindTurbulence", settings.windTurbulence, 0.0f, 2.0f);
+		f.AddRange("WindFrequency", settings.windFrequency, 0.1f, 10.0f);
+		f.AddRange("CrossLinkStiffness", settings.crossLinkStiffness, 0.0f, 1.0f);
+		f.AddRange("AutoCrossLinkDist", settings.autoCrossLinkDistance, 0.0f, 1.0f);
 		f.AddRange("TimeScale", settings.timeScale, 0.0f, 2.0f);
 		f.Add("PropagateToDescendants", settings.propagateToDescendants);
 		f.Add("Config", configStr);

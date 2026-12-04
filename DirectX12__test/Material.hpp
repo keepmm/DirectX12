@@ -83,7 +83,8 @@ public:
 		UINT frameIndex = 0,
 		_In_ ConstantBufferAllocator* cbAlloc = nullptr,
 		_In_ const std::string& shaderName = "",
-		_In_opt_ ID3D12PipelineState* overridePso = nullptr);
+		_In_opt_ ID3D12PipelineState* overridePso = nullptr,
+		_In_ const float4& tint = float4{ 0.0f, 0.0f, 0.0f, 0.0f });
 
 	/// @brief pending なテクスチャのアップロードをコマンドリストへ積む
 	void UpdateTextureIfNeeded(_In_ ID3D12GraphicsCommandList* commandList);
@@ -96,7 +97,7 @@ private:
 	static constexpr UINT FRAME_COUNT = RTV_NUM;
 
 	void BuildPerFrame(const float4x4& view, const float4x4& projection, _Out_ FrameCB* out) const;
-	void BuildPerObject(const float4x4& world, _Out_ ObjectCB* out) const;
+	void BuildPerObject(const float4x4& world, const float4& tint, _Out_ ObjectCB* out) const;
 
 	MaterialTextures m_Textures;
 

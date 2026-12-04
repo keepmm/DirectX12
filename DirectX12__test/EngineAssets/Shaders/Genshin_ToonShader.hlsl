@@ -71,5 +71,5 @@ float4 Genshin_ToonPS(PSInput input) : SV_TARGET
         color += rimColor.rgb * rim * rimColor.a;
     }
 
-    return float4(color, input.col.a * texColor.a);
+    return float4(ApplyObjectTint(color), input.col.a * texColor.a);
 }

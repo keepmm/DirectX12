@@ -49,6 +49,13 @@ struct FO_DrawItem
 	UINT morphVertexCount = 0;
 
 	bool isReflectionCaster = true;
+
+	// MeshComponent::tint の写し(被弾の点滅など、エンティティごとの色寄せ)
+	float4 tint{ 0.0f, 0.0f, 0.0f, 0.0f };
+
+	// MeshComponent::hiddenSubMeshes の写し(描かないサブメッシュ)
+	std::uint64_t hiddenSubMeshes = 0;
+	bool IsSubMeshHidden(unsigned int s) const { return s < 64 && ((hiddenSubMeshes >> s) & 1ull) != 0; }
 };
 
 /// @brief スキン無しエンティティが共有する単位行列パレット

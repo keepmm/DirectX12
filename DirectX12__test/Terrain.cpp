@@ -1,4 +1,4 @@
-﻿#include "Terrain.hpp"
+#include "Terrain.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -15,6 +15,7 @@
 #include "Util.hpp"
 #include "Vertex.hpp"
 #include "ModelLoader.hpp"
+#include "MaterialLibrary.hpp"
 
 #undef min
 #undef max
@@ -249,6 +250,18 @@ void Terrain::BuildMesh(World& world, Entity entity)
 		mat.materialnames.push_back("Terrain");
 	}
 	mat.materialAssets.resize(mat.materials.size());
+
+	for (size_t i = 0; i < mat.materialAssets.size(); ++i)
+	{
+		if (!mat.materialAssets[i].empty())
+		{
+			if (auto shared = MaterialLibrary::Get().Load(mat.materialAssets[i]))
+			{
+				mat.materials[i] = shared;
+				if (i == 0) mat.material = shared;
+			}
+		}
+	}
 
 	// シーンに保存されていた値と .mat の割り当てを適用する
 	// (これをしないと、開き直すたびに白へ戻る)

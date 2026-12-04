@@ -90,41 +90,29 @@ public:
 
 	void ProcessCompletedTasks()
 	{
-		for (auto it = m_Pending.begin(); it != m_Pending.end(); )
+		// 終わったものを先に取り出してから完了処理を呼ぶ。
+		// 完了処理の中で次の読み込みを積む(LoadModelAsync → push_back)ことがあり、
+		// 回している最中の vector が伸びると、イテレータが壊れてヒープを壊す
+		std::vector<Pending> doneModels = TakeReady(m_Pending);
+		for (auto& p : doneModels)
 		{
-			if (it->future.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
-			{
-				++it;
-				continue;
-			}
-			ModelCpuData cpu = it->future.get();
+			ModelCpuData cpu = p.future.get();
 			ModelLoadResult result = ModelLoader::upload(std::move(cpu));
-			if (it->onDone) it->onDone(std::move(result));
-			it = m_Pending.erase(it);
+			if (p.onDone) p.onDone(std::move(result));
 		}
 
-		for (auto it = m_PendingClips.begin(); it != m_PendingClips.end(); )
+		std::vector<PendingClip> doneClips = TakeReady(m_PendingClips);
+		for (auto& p : doneClips)
 		{
-			if (it->future.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
-			{
-				++it;
-				continue;
-			}
-			AnimationClip clip = it->future.get();
-			if (it->onDone) it->onDone(std::move(clip));   // メインスレッドで実行
-			it = m_PendingClips.erase(it);
+			AnimationClip clip = p.future.get();
+			if (p.onDone) p.onDone(std::move(clip));   // メインスレッドで実行
 		}
 
-		for (auto it = m_PendingClipLists.begin(); it != m_PendingClipLists.end(); )
+		std::vector<PendingClipList> doneClipLists = TakeReady(m_PendingClipLists);
+		for (auto& p : doneClipLists)
 		{
-			if (it->future.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
-			{
-				++it;
-				continue;
-			}
-			auto clips = it->future.get();
-			if (it->onDone) it->onDone(std::move(clips));   // メインスレッドで実行
-			it = m_PendingClipLists.erase(it);
+			auto clips = p.future.get();
+			if (p.onDone) p.onDone(std::move(clips));   // メインスレッドで実行
 		}
 	}
 
@@ -158,4 +146,24 @@ private:
 	ThreadPool* m_Pool = nullptr;                  // 参照→ポインタ（後から差せる）
 	ComPtr<ID3D12Device> m_Device;
 	std::vector<Pending> m_Pending;
+
+	/// @brief 読み終わったものを list から抜き出す(積んだ順は保つ)
+	template<class T>
+	static std::vector<T> TakeReady(std::vector<T>& list)
+	{
+		std::vector<T> ready;
+		for (auto it = list.begin(); it != list.end(); )
+		{
+			if (it->future.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+			{
+				ready.push_back(std::move(*it));
+				it = list.erase(it);
+			}
+			else
+			{
+				++it;
+			}
+		}
+		return ready;
+	}
 };

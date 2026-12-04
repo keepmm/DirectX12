@@ -36,6 +36,6 @@ float4 RimPS(PSInput pin) : SV_Target
     // リムを加算
     finalColor += Rim(N, V, rimColor.rgb, 4.0) * rimColor.a;
     
-    return float4(finalColor, pin.col.a * color.a);
+    return float4(ApplyObjectTint(finalColor), pin.col.a * color.a);
 
 }

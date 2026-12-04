@@ -20,6 +20,44 @@ namespace GameAPI
 				color.x, color.y, color.z, text);
 	}
 
+		enum GpuParticleType
+	{
+		GPU_PT_SPARK = 0,        // 線状ストレッチ火花・火の粉
+		GPU_PT_HOLY = 1,         // 4芒十字星・聖なる光羽・天使の光粉
+		GPU_PT_BLIZZARD = 2,     // 6角形氷晶スノーフレーク・ダイヤモンド結晶
+		GPU_PT_SHOCKWAVE = 3,    // 水平地割れ衝撃波リング・爆砕破片
+		GPU_PT_VOID = 4,         // 虚無・重力特異点・紫電コロナ
+		GPU_PT_LIGHTNING = 5,    // 稲妻放電プラズマ・電撃
+		GPU_PT_MAGIC_CIRCLE = 6, // 地面幾何学魔法陣デカール
+		GPU_PT_SLASH_TRAIL = 7,  // 剣筋・スラッシュリボントレイル
+	};
+
+	inline void (*g_SpawnGpuParticles)(float, float, float,
+		float, float, float,
+		float, float, float, float,
+		float, float, int, int) = nullptr;
+
+	/// @brief DirectX 12 Async Compute GPU パーティクルを噴射する
+	inline void SpawnGpuParticles(const float3& pos, const float3& vel,
+		const float4& color, float size, float life, int count, int type)
+	{
+		if (g_SpawnGpuParticles)
+			g_SpawnGpuParticles(pos.x, pos.y, pos.z, vel.x, vel.y, vel.z,
+				color.x, color.y, color.z, color.w, size, life, count, type);
+	}
+
+	/// @brief 地面に発光する幾何学魔法陣を展開する
+	inline void SpawnMagicCircle(const float3& pos, const float4& color, float radius = 3.5f, float life = 1.2f)
+	{
+		SpawnGpuParticles(pos, { 0.0f, 0.0f, 0.0f }, color, radius, life, 1, GPU_PT_MAGIC_CIRCLE);
+	}
+
+	/// @brief 地面に鋭い衝撃波リングを展開する
+	inline void SpawnShockwaveRing(const float3& pos, const float4& color, float radius = 4.0f, float life = 0.55f)
+	{
+		SpawnGpuParticles(pos, { 0.0f, 0.0f, 0.0f }, color, radius, life, 1, GPU_PT_SHOCKWAVE);
+	}
+
 	inline std::uint32_t(*g_Instantiate)(const char*) = nullptr;
 	inline void         (*g_Destroy)(std::uint32_t) = nullptr;
 
@@ -37,6 +75,27 @@ namespace GameAPI
 	inline void Destroy(std::uint32_t entity)
 	{
 		if (g_Destroy) g_Destroy(entity);
+	}
+
+	inline std::uint32_t(*g_CloneEntity)(std::uint32_t) = nullptr;
+	inline bool         (*g_SetMesh)(std::uint32_t, const char*) = nullptr;
+
+	/// @brief シーンに置いた Entity を子ごと複製する(プロジェクトのプレハブ代わり)
+	/// @param source お手本の Entity。見えない所に置いておき、必要なときに増やす使い方を想定
+	/// @return 複製した Entity。失敗時は 0(INVALID_ENTITY)
+	/// @note メッシュとマテリアルはお手本と共有する。付いているスクリプトは
+	///       フレームの終わりに付き、次のフレームで OnStart が呼ばれる
+	inline std::uint32_t Clone(std::uint32_t source)
+	{
+		return g_CloneEntity ? g_CloneEntity(source) : 0u;
+	}
+
+	/// @brief 見た目のモデルを差し替える
+	/// @param modelPath "Assets/Model/xxx.obj" のようなプロジェクトからのパス
+	/// @note 読み込みは非同期。一度読んだモデルは使い回すので、2回目以降はすぐ変わる
+	inline bool SetMesh(std::uint32_t entity, const char* modelPath)
+	{
+		return g_SetMesh ? g_SetMesh(entity, modelPath) : false;
 	}
 
 	inline void (*g_LoadScene)(const char*, bool) = nullptr;

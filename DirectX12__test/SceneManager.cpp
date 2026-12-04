@@ -3,6 +3,7 @@
 #include "PlayState.hpp"
 #include "RuntimeScene.hpp"
 #include "SceneSerializer.hpp"
+#include "ModelLoader.hpp"
 
 #include <filesystem>
 
@@ -126,6 +127,27 @@ void SceneManager::UnloadScene(const std::string& name)
 	LOG->LogInfo("Scene '" + name + "'のアンロードが要求されました");
 }
 
+void SceneManager::Shutdown()
+{
+	std::unique_lock<std::mutex> lock(m_SceneMutex);
+	for (Scene* scene : m_LoadedScenes)
+	{
+		if (!scene) continue;
+		scene->SetState(SceneState::Unloading);
+		scene->OnUnload();
+		scene->SetState(SceneState::Unloaded);
+	}
+	m_LoadedScenes.clear();
+	m_ActiveScene = nullptr;
+	ModelLoader::ClearSharedModels();
+
+	// ここで Scene(と中の PhysicsWorld)を破棄する
+	m_Scenes.clear();
+	m_LoadQueue = {};
+	m_UnloadQueue = {};
+	m_SceneChangeRequested = false;
+}
+
 Scene* SceneManager::GetScene(const std::string& name) const
 {
 	// 非同期処理をロック
@@ -202,6 +224,9 @@ void SceneManager::ProcessSceneQueue()
 			scene->SetState(SceneState::Unloading);
 			scene->OnUnload();
 			scene->SetState(SceneState::Unloaded);
+
+			// 使い回し用のモデルと、読み込み待ちの依頼(消える World を指している)を捨てる
+			ModelLoader::ClearSharedModels();
 
 			// ロード済みリストから削除
 			auto it = std::find(m_LoadedScenes.begin(), m_LoadedScenes.end(), scene);

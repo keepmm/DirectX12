@@ -49,5 +49,5 @@ float4 DissolvePS(PSInput pin) : SV_Target
     }
     float3 lit = diffuse + baseColor * ambientColor.rgb;
     
-    return float4(lit + edgeGlow, pin.col.a * tex.a * basecolor.a);
+    return float4(ApplyObjectTint(lit + edgeGlow), pin.col.a * tex.a * basecolor.a);
 }

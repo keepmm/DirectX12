@@ -7,6 +7,9 @@
 #include "PlayState.hpp"
 #include "Profiler.hpp"
 #include "GpuProfiler.hpp"
+#include "EntityClone.hpp"
+#include "GpuParticleSystem.hpp"
+#include "Time.hpp"
 
 RuntimeScene::RuntimeScene(std::string sceneFilePath, const ComPtr<ID3D12Device>& device, const ComPtr<ID3D12PipelineState>& linePso)
 	: m_SceneFilePath(std::move(sceneFilePath)),
@@ -30,6 +33,13 @@ void RuntimeScene::OnLoad()
 	m_DebugLineRenderer.Init(m_Device, m_LinePso, APP->GetLineDepthPso());
 	m_BeamRenderer.Init(m_Device, APP->GetBeamPso());
 
+	// 実行中に初めて付くことのある型の入れ物を先に作る(World::ReserveStorage の説明を参照)。
+	// 骨入りのモデルは読み込みが終わってから AnimatorComponent が付くので、
+	// 骨入りのモデルが1つも無いシーンでスクリプトが差し替えると、遊んでいる最中に表が組み替わる
+	m_World.ReserveStorage<AnimatorComponent>();
+	m_World.ReserveStorage<KawaiiPhysicsComponent>();
+	m_World.ReserveStorage<MmdPhysicsComponent>();
+
 	if (!m_SceneFilePath.empty())
 	{
 		if (!SceneSerializer::Load(*this, m_SceneFilePath))
@@ -45,7 +55,8 @@ void RuntimeScene::OnLoad()
 	// -----------------------------//
 	m_IconQuad.CreateQuad(APP->GetDevice());
 
-	m_UIQuad.CreateQuad(APP->GetDevice());
+	// UI は y が下向きの画面座標で描くので、V を入れ替えた板を使う(そのままだと画像が上下逆になる)
+	m_UIQuad.CreateQuad(APP->GetDevice(), true);
 
 	m_CameraIcon = std::make_shared<Material>();
 	m_CameraIcon->Init();
@@ -219,6 +230,10 @@ void RuntimeScene::LateUpdate(float deltatime)
 	m_ScriptSystem.LateUpdate(m_World, deltatime);
 	(void)deltatime;
 
+	// GameAPI::Clone で複製した物のスクリプトをここで付ける。
+	// スクリプトの更新中に足すと、走査中のスクリプト一覧が組み替わって壊れる
+	EntityClone::FlushPending(m_World);
+
 	// GameAPI::Destroy の予約をここで消化する。
 	// 更新中に消すとストレージの走査が壊れるのでフレーム末に回している
 	if (m_World.HasPendingDestroy())
@@ -348,6 +363,33 @@ void RuntimeScene::Draw(const RenderContext& renderContext)
 			camNearZ = cam->nearZ;
 			camFarZ = cam->farZ;
 		}
+	}
+
+	// ---- Async Compute: GPU Particle Simulation (Compute Queue で非同期並行実行) ----
+	{
+		DirectX::XMMATRIX v = DirectX::XMLoadFloat4x4(reinterpret_cast<const DirectX::XMFLOAT4X4*>(&context.view));
+		DirectX::XMMATRIX p = DirectX::XMLoadFloat4x4(reinterpret_cast<const DirectX::XMFLOAT4X4*>(&context.projection));
+		DirectX::XMMATRIX vp = DirectX::XMMatrixMultiply(v, p);
+		DirectX::XMFLOAT4X4 vpMat;
+		DirectX::XMStoreFloat4x4(&vpMat, vp);
+
+		DirectX::XMMATRIX invV = DirectX::XMMatrixInverse(nullptr, v);
+		DirectX::XMFLOAT4X4 invVMat;
+		DirectX::XMStoreFloat4x4(&invVMat, invV);
+
+		DirectX::XMFLOAT3 camPos = { invVMat._41, invVMat._42, invVMat._43 };
+		DirectX::XMFLOAT3 camRight = { invVMat._11, invVMat._12, invVMat._13 };
+		DirectX::XMFLOAT3 camUp = { invVMat._21, invVMat._22, invVMat._23 };
+
+		GpuParticleSystem::Get().DispatchAsyncCompute(
+			TIME->GetDeltaTime(),
+			TIME->GetTotalTime(),
+			vpMat,
+			camPos,
+			camRight,
+			camUp,
+			context.frameIndex
+		);
 	}
 
 	// ビューポート用レンダーテクスチャへの描画設定
@@ -562,6 +604,9 @@ void RuntimeScene::Draw(const RenderContext& renderContext)
 			// レーザービームも HDR のまま(ブルームの芯になる)
 			DrawLaserBeams(context, APP->GetBeamHdrPso());
 
+			// DirectX 12 Async Compute GPU パーティクル描画 (HDR加算合成、Bloomの芯になる)
+			GpuParticleSystem::Get().Render(commandList, context);
+
 			// 以降のデバッグ線/UI は素の LDR パスへ戻す
 			context.psoSuffix = "";
 
@@ -629,6 +674,9 @@ void RuntimeScene::Draw(const RenderContext& renderContext)
 				}
 			}
 
+			// DirectX 12 Async Compute GPU パーティクル描画 (HDR加算合成、Bloomの芯になる)
+			GpuParticleSystem::Get().Render(commandList, context);
+
 			// 以降のデバッグ線/UI は素の LDR パスへ戻す
 			context.psoSuffix = "";
 
@@ -644,6 +692,75 @@ void RuntimeScene::Draw(const RenderContext& renderContext)
 			if (renderContext.viewport)    commandList->RSSetViewports(1, renderContext.viewport);
 			if (renderContext.scissorRect) commandList->RSSetScissorRects(1, renderContext.scissorRect);
 			commandList->SetGraphicsRootSignature(APP->GetRootSignature().Get());
+		}
+
+		// ---- 3D空間フォグ ----
+		// 不透明・半透明を描き終え、被写界深度の前に空間の空気層を合成する
+		{
+			const SpatialFogComponent* fog = nullptr;
+			m_World.Each<SpatialFogComponent>(
+				[&](Entity, SpatialFogComponent& f)
+				{
+					if (fog == nullptr && f.enabled && f.density > 0.0f) fog = &f;
+				});
+
+			if (fog != nullptr)
+			{
+				PROFILE_SCOPE("Draw/SpatialFog");
+				GPU_PROFILE_SCOPE(commandList, "Draw/SpatialFog");
+
+				SpatialFogCB fcb{};
+				const DirectX::XMMATRIX viewMat = DirectX::XMLoadFloat4x4(&context.view);
+				const DirectX::XMMATRIX projMat = DirectX::XMLoadFloat4x4(&context.projection);
+				const DirectX::XMMATRIX vpMat   = DirectX::XMMatrixMultiply(viewMat, projMat);
+				const DirectX::XMMATRIX invVP   = DirectX::XMMatrixInverse(nullptr, vpMat);
+				DirectX::XMStoreFloat4x4(&fcb.invViewProj, DirectX::XMMatrixTranspose(invVP));
+
+				const DirectX::XMMATRIX invV = DirectX::XMMatrixInverse(nullptr, viewMat);
+				float4x4 invVMat{};
+				DirectX::XMStoreFloat4x4(&invVMat, invV);
+
+				fcb.fogColor  = float4(fog->fogColor.x, fog->fogColor.y, fog->fogColor.z, fog->density);
+				fcb.fogParams = float4(fog->startDistance, fog->heightFalloff, fog->baseHeight, fog->maxOpacity);
+				fcb.inscatterColor = float4(
+					fog->inscatteringColor.x,
+					fog->inscatteringColor.y,
+					fog->inscatteringColor.z,
+					fog->inscatteringIntensity);
+
+				// シーン内の最初のディレクショナルライト方向を取得して太陽散乱の軸にする
+				float3 sunDir = float3(0.3f, 0.6f, -0.7f);
+				const int numLights = (int)context.lightCb.lightCount.x;
+				for (int li = 0; li < numLights; ++li)
+				{
+					if ((int)context.lightCb.lights[li].param.x == 0)
+					{
+						float3 d = float3(
+							-context.lightCb.lights[li].dir.x,
+							-context.lightCb.lights[li].dir.y,
+							-context.lightCb.lights[li].dir.z);
+						float len = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+						if (len > 1e-4f) sunDir = float3(d.x / len, d.y / len, d.z / len);
+						break;
+					}
+				}
+				fcb.inscatterParams = float4(sunDir.x, sunDir.y, sunDir.z, fog->anisotropy);
+				fcb.noiseParams     = float4(fog->noiseAmount, fog->noiseScale, TIME->GetTotalTime() * fog->windSpeed, 0.0f);
+				fcb.cameraPos       = float4(invVMat._41, invVMat._42, invVMat._43, TIME->GetTotalTime());
+				fcb.uvScale         = float4(
+					(float)renderTexture->GetWidth() / (float)WINDOW_WIDTH,
+					(float)renderTexture->GetHeight() / (float)WINDOW_HEIGHT,
+					(float)APP->GetHdrScene().GetWidth() / (float)WINDOW_WIDTH,
+					(float)APP->GetHdrScene().GetHeight() / (float)WINDOW_HEIGHT);
+
+				APP->SpatialFogPass(*renderTexture,
+					renderTexture->GetWidth(), renderTexture->GetHeight(), fcb);
+
+				commandList->OMSetRenderTargets(1, &rtvHandle, FALSE, &dsvHandle);
+				if (renderContext.viewport)    commandList->RSSetViewports(1, renderContext.viewport);
+				if (renderContext.scissorRect) commandList->RSSetScissorRects(1, renderContext.scissorRect);
+				commandList->SetGraphicsRootSignature(APP->GetRootSignature().Get());
+			}
 		}
 
 		// ---- 被写界深度 ----
@@ -872,7 +989,9 @@ void RuntimeScene::DrawKawaiiPhysics()
 			kp.impl->GetDebugChains(segs);
 			for (const auto& s : segs)
 			{
-				const COLOR col = s.anchor
+				const COLOR col = s.crossLink
+					? COLOR{ 1.0f, 0.35f, 0.85f, 1.0f }
+					: s.anchor
 					? COLOR{ 1.0f, 0.9f, 0.2f, 1.0f }
 					: COLOR{ 0.2f, 1.0f, 0.3f, 1.0f };
 				m_DebugLineRenderer.AddLine(toWorld(s.a), toWorld(s.b), col);

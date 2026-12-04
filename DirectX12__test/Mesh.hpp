@@ -40,7 +40,9 @@ public:
 
 	UINT GetVertexCount() const { return m_VertexCount; }
 
-	void CreateQuad(_In_ const ComPtr<ID3D12Device>& device);
+	/// @brief 1x1 の板(中心が原点、+Y が上)
+	/// @param flipV 上下で V を入れ替える。y が下向きの画面座標(UI の正射影)で使うと、画像が正しい向きになる
+	void CreateQuad(_In_ const ComPtr<ID3D12Device>& device, bool flipV = false);
 
 	/// @brief 円柱(高さ1・直径1・Y軸方向)
 	void CreateCylinder(UINT segments = 24);

@@ -74,4 +74,14 @@ private:
 	int m_AspectMode = 1;
 	int m_CustomWidth = 1280;
 	int m_CustomHeight = 720;
+
+	/// @brief ゲーム画面の中身(比率の選択・最大化の切り替え・レンダーテクスチャ)
+	void DrawGameContents(_In_ EditorContext& ctx);
+
+	// ---- ゲーム画面の最大化 ---- //
+	// ドッキングの配置はそのままに、エディタの作業領域いっぱいへ別ウィンドウとして重ねて出す
+	bool m_GameMaximized = false;
+	bool m_MaximizeOnPlay = false;		// 再生を始めたら最大化、止めたら戻す
+	bool m_MaximizedByPlay = false;		// 再生で最大化した(止めたときだけ戻す。手で戻したなら触らない)
+	int  m_LastPlayMode = 0;			// 前のフレームの EngineMode(再生の開始・停止を見分ける)
 };

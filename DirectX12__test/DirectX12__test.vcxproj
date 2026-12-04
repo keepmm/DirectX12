@@ -114,7 +114,7 @@
       </PrecompiledHeaderFile>
       <ForcedIncludeFiles>pch.h</ForcedIncludeFiles>
       <AdditionalIncludeDirectories>$(ProjectDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <AdditionalOptions>/bigobj %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/utf-8 /bigobj %(AdditionalOptions)</AdditionalOptions>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
     </ClCompile>
     <Link>
@@ -137,6 +137,7 @@
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+      <AdditionalOptions>/utf-8 /bigobj %(AdditionalOptions)</AdditionalOptions>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
     </ClCompile>
     <Link>
@@ -226,6 +227,10 @@
     <ClCompile Include="Project.cpp" />
     <ClCompile Include="Polygon.cpp" />
     <ClCompile Include="PrefabLibrary.cpp" />
+    <ClCompile Include="EntityClone.cpp" />
+    <ClCompile Include="BindlessManager.cpp" />
+    <ClCompile Include="GpuParticleSystem.cpp" />
+    <ClCompile Include="GpuDrivenRenderer.cpp" />
     <ClCompile Include="PsoRegistry.cpp" />
     <ClCompile Include="RegisterScript.cpp" />
     <ClCompile Include="RenderTexture.cpp" />
@@ -349,6 +354,10 @@
     <ClInclude Include="PMXLoader.hpp" />
     <ClInclude Include="Polygon.hpp" />
     <ClInclude Include="PrefabLibrary.hpp" />
+    <ClInclude Include="EntityClone.hpp" />
+    <ClInclude Include="BindlessManager.hpp" />
+    <ClInclude Include="GpuParticleSystem.hpp" />
+    <ClInclude Include="GpuDrivenRenderer.hpp" />
     <ClInclude Include="PsoRegistry.hpp" />
     <ClInclude Include="RegisterScript.hpp" />
     <ClInclude Include="RenderContext.hpp" />
@@ -551,6 +560,9 @@
       <FileType>Document</FileType>
     </None>
     <None Include="EngineAssets\Shaders\DepthOfField.hlsl">
+      <FileType>Document</FileType>
+    </None>
+    <None Include="EngineAssets\Shaders\SpatialFog.hlsl">
       <FileType>Document</FileType>
     </None>
   </ItemGroup>

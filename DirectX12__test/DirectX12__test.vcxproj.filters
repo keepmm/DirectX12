@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup>
     <Filter Include="Core">
@@ -173,6 +173,18 @@
     </ClCompile>
     <ClCompile Include="PrefabLibrary.cpp">
       <Filter>Scene</Filter>
+    </ClCompile>
+    <ClCompile Include="EntityClone.cpp">
+      <Filter>Scene</Filter>
+    </ClCompile>
+    <ClCompile Include="BindlessManager.cpp">
+      <Filter>Rendering</Filter>
+    </ClCompile>
+    <ClCompile Include="GpuParticleSystem.cpp">
+      <Filter>Rendering</Filter>
+    </ClCompile>
+    <ClCompile Include="GpuDrivenRenderer.cpp">
+      <Filter>Rendering</Filter>
     </ClCompile>
     <ClCompile Include="MonoBehavior.cpp">
       <Filter>Scripting</Filter>
@@ -466,6 +478,18 @@
     </ClInclude>
     <ClInclude Include="PrefabLibrary.hpp">
       <Filter>Scene</Filter>
+    </ClInclude>
+    <ClInclude Include="EntityClone.hpp">
+      <Filter>Scene</Filter>
+    </ClInclude>
+    <ClInclude Include="BindlessManager.hpp">
+      <Filter>Rendering</Filter>
+    </ClInclude>
+    <ClInclude Include="GpuParticleSystem.hpp">
+      <Filter>Rendering</Filter>
+    </ClInclude>
+    <ClInclude Include="GpuDrivenRenderer.hpp">
+      <Filter>Rendering</Filter>
     </ClInclude>
     <ClInclude Include="MonoBehavior.hpp">
       <Filter>Scripting</Filter>

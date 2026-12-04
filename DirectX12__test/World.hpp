@@ -113,6 +113,16 @@ public:
 		return storage.Data[entity];
 	}
 
+	/// @brief 型ごとの入れ物を先に作っておく
+	/// @note 入れ物の表(m_Storages)は、初めての型を足したときに組み替わる。
+	///       描画スレッドがその表を読んでいる最中(スクリプトの OnDraw など)に組み替わると壊れて落ちるので、
+	///       途中から付くことのある型は、シーンを読み込むとき(まだ描かれていない間)に作っておく
+	template<typename T>
+	void ReserveStorage()
+	{
+		GetOrCreateStorage<T>();
+	}
+
 	template<typename T>
 	void DeleteComponent(Entity entity)
 	{

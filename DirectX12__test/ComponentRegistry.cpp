@@ -415,7 +415,9 @@ void DrawExtraUI<KawaiiPhysicsComponent>(World& world, Entity e, KawaiiPhysicsCo
             changed = true;
         }
         ImGui::SameLine();
-        ImGui::TextDisabled(u8("剛体 %d 個"), (int)kp.sourcePhysics.rigidBodies.size());
+        ImGui::TextDisabled(u8("剛体 %d 個 / 横リンク %d 本"),
+            (int)kp.sourcePhysics.rigidBodies.size(),
+            (int)kp.settings.crossLinks.size());
     }
 
     // ボーン名の入力（std::string を ImGui に渡すための小道具）
@@ -656,6 +658,7 @@ static const std::vector<ComponentMeta> g_Components =
 	MakeMeta<ParticleEmitterComponent>("Particle Emitter"),
 	MakeMeta<KawaiiPhysicsComponent>("Kawaii Physics"),
 	MakeMeta<DepthOfFieldComponent>("Depth Of Field"),
+	MakeMeta<SpatialFogComponent>("Spatial Fog"),
 	MakeMeta<LightCullComponent>("Light Cull"),
 	MakeMeta<PlanarReflectionComponent>("Planar Reflection"),
 	MakeMeta<ReflectionCasterComponent>("Reflection Caster"),

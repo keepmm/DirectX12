@@ -37,5 +37,5 @@ float4 FresnelPS(PSInput pin) : SV_Target
     float fresnel = Fresnel(N, V, power);
     float3 glow = rimColor.rgb * fresnel * rimColor.a;
     
-    return float4(lit + glow, pin.col.a * color.a);
+    return float4(ApplyObjectTint(lit + glow), pin.col.a * color.a);
 }

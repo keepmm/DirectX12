@@ -48,4 +48,9 @@ public:
 		bool restorePlaying = false,
 		const std::vector<std::string>& extraVmds = {},
 		bool applyDefaultTransformScale = true);
+
+	/// @brief 使い回し用に覚えているモデルを捨てる
+	/// @note シーンを捨てるときに呼ぶ。読み込み中の依頼は World を指しているので、
+	///       残すと消えた World へ書き込んでしまう
+	static void ClearSharedModels();
 };

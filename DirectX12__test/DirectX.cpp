@@ -13,6 +13,9 @@
 #include <d3dcompiler.h>
 
 #include "ThrowIfFailed.hpp"
+#include "BindlessManager.hpp"
+#include "GpuParticleSystem.hpp"
+#include "GpuDrivenRenderer.hpp"
 bool RunRHISmokeTest();	// RHI/RHISmokeTest.cpp（確認が済んだら消す）
 
 namespace
@@ -72,6 +75,127 @@ constexpr float ClearColor[] = {0.0f, 0.5f, 0.7f, 1.0f};
 
 DirectXApp* DirectXApp::s_Instance = nullptr;
 
+// ------------------------------------------------------------------ //
+//                        GPU エラーの調査用                          //
+// ------------------------------------------------------------------ //
+// Release でデバイスロストが起きると、ThrowIfFailed で落ちるだけで原因が残らない。
+// 環境変数 DX12_GPU_DIAG=1 で起動したときだけ、デバッグレイヤーと DRED を有効にして
+// エラーメッセージとクラッシュ直前の GPU 命令をログへ書く(重くなるので普段は切っておく)
+namespace
+{
+	bool IsGpuDiagRequested()
+	{
+		char v[8] = {};
+		return GetEnvironmentVariableA("DX12_GPU_DIAG", v, sizeof(v)) > 0 && v[0] == '1';
+	}
+
+	// デバッグレイヤーのメッセージをログへ流す。
+	// 同じ不具合は毎フレーム出るので、メッセージの種類(ID)ごとに最初の数回だけ書く。
+	// 全体の件数で打ち切ると、毎フレーム出る警告に枠を使い切られて本命のエラーが残らない
+	void CALLBACK OnD3D12Message(
+		D3D12_MESSAGE_CATEGORY, D3D12_MESSAGE_SEVERITY severity, D3D12_MESSAGE_ID id,
+		LPCSTR description, void*)
+	{
+		if (severity > D3D12_MESSAGE_SEVERITY_WARNING) return;	// INFO / MESSAGE は捨てる
+
+		static std::mutex s_Mutex;
+		static std::unordered_map<int, int> s_CountById;
+		int n = 0;
+		{
+			std::lock_guard lk(s_Mutex);
+			n = ++s_CountById[static_cast<int>(id)];
+		}
+		constexpr int kPerId = 3;
+		if (n > kPerId) return;
+
+		const char* tag = (severity == D3D12_MESSAGE_SEVERITY_WARNING) ? "D3D12 WARN" : "D3D12 ERROR";
+		LOG->LogError(std::string(tag) + " #" + std::to_string(static_cast<int>(id)) + ": " + (description ? description : "")
+			+ (n == kPerId ? " (以降この種類は省略)" : ""));
+	}
+
+	const char* BreadcrumbOpName(D3D12_AUTO_BREADCRUMB_OP op)
+	{
+		switch (op)
+		{
+		case D3D12_AUTO_BREADCRUMB_OP_SETMARKER: return "SetMarker";
+		case D3D12_AUTO_BREADCRUMB_OP_BEGINEVENT: return "BeginEvent";
+		case D3D12_AUTO_BREADCRUMB_OP_ENDEVENT: return "EndEvent";
+		case D3D12_AUTO_BREADCRUMB_OP_DRAWINSTANCED: return "DrawInstanced";
+		case D3D12_AUTO_BREADCRUMB_OP_DRAWINDEXEDINSTANCED: return "DrawIndexedInstanced";
+		case D3D12_AUTO_BREADCRUMB_OP_DISPATCH: return "Dispatch";
+		case D3D12_AUTO_BREADCRUMB_OP_COPYBUFFERREGION: return "CopyBufferRegion";
+		case D3D12_AUTO_BREADCRUMB_OP_COPYTEXTUREREGION: return "CopyTextureRegion";
+		case D3D12_AUTO_BREADCRUMB_OP_COPYRESOURCE: return "CopyResource";
+		case D3D12_AUTO_BREADCRUMB_OP_RESOLVESUBRESOURCE: return "ResolveSubresource";
+		case D3D12_AUTO_BREADCRUMB_OP_CLEARRENDERTARGETVIEW: return "ClearRTV";
+		case D3D12_AUTO_BREADCRUMB_OP_CLEARDEPTHSTENCILVIEW: return "ClearDSV";
+		case D3D12_AUTO_BREADCRUMB_OP_RESOURCEBARRIER: return "ResourceBarrier";
+		case D3D12_AUTO_BREADCRUMB_OP_EXECUTEINDIRECT: return "ExecuteIndirect";
+		case D3D12_AUTO_BREADCRUMB_OP_PRESENT: return "Present";
+		default: return nullptr;
+		}
+	}
+}
+
+void DirectXApp::LogDeviceRemoved(HRESULT hr, const char* where)
+{
+	// 一度ロストすると以降の呼び出しも全部失敗するので、書くのは最初の1回だけ
+	static std::atomic<bool> s_Logged = false;
+	if (s_Logged.exchange(true)) return;
+
+	std::stringstream ss;
+	ss << (where ? where : "GPU") << " 失敗 hr=0x" << std::hex << std::uppercase << static_cast<unsigned long>(hr);
+	if (m_Device)
+	{
+		// S_OK ならデバイスは生きている(呼び出し方の誤り)。DXGI_ERROR_DEVICE_* ならロスト
+		ss << " removedReason=0x" << static_cast<unsigned long>(m_Device->GetDeviceRemovedReason());
+	}
+	LOG->LogError(ss.str());
+
+	ComPtr<ID3D12DeviceRemovedExtendedData> dred;
+	if (!m_Device || FAILED(m_Device->QueryInterface(IID_PPV_ARGS(&dred))))
+	{
+		LOG->LogError("DRED なし(DX12_GPU_DIAG=1 で起動すると詳細が出る)");
+		return;
+	}
+
+	// 未完了の命令列について、最後に終わった命令の前後を出す。
+	// 壊れた命令は「最後に完了した命令の次」にある
+	D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT crumbs{};
+	if (SUCCEEDED(dred->GetAutoBreadcrumbsOutput(&crumbs)))
+	{
+		for (const D3D12_AUTO_BREADCRUMB_NODE* node = crumbs.pHeadAutoBreadcrumbNode; node; node = node->pNext)
+		{
+			if (!node->pLastBreadcrumbValue || !node->pCommandHistory) continue;
+			const UINT done = *node->pLastBreadcrumbValue;
+			if (done >= node->BreadcrumbCount) continue;	// 全部終わっている命令列は無関係
+
+			LOG->LogError("DRED: 未完了のコマンドリスト 完了 " + std::to_string(done) + " / " + std::to_string(node->BreadcrumbCount));
+			const UINT from = done > 8 ? done - 8 : 0;
+			const UINT to = (std::min)(node->BreadcrumbCount, done + 4);
+			for (UINT i = from; i < to; ++i)
+			{
+				const char* name = BreadcrumbOpName(node->pCommandHistory[i]);
+				const std::string op = name ? name : ("op" + std::to_string(static_cast<int>(node->pCommandHistory[i])));
+				LOG->LogError(std::string(i == done ? "  >> " : "     ") + std::to_string(i) + " " + op);
+			}
+		}
+	}
+
+	D3D12_DRED_PAGE_FAULT_OUTPUT fault{};
+	if (SUCCEEDED(dred->GetPageFaultAllocationOutput(&fault)) && fault.PageFaultVA != 0)
+	{
+		std::stringstream fs;
+		fs << "DRED: ページフォルト VA=0x" << std::hex << fault.PageFaultVA;
+		LOG->LogError(fs.str());
+		for (auto* a = fault.pHeadRecentFreedAllocationNode; a; a = a->pNext)
+		{
+			LOG->LogError("DRED:   直前に解放されたもの type=" + std::to_string(static_cast<int>(a->AllocationType))
+				+ (a->ObjectNameA ? std::string(" ") + a->ObjectNameA : std::string()));
+		}
+	}
+}
+
 DirectXApp::DirectXApp(HWND hWnd, int Window_Width, int Window_Height) :
 	m_Window_hWnd(hWnd),
 	m_Window_Width(Window_Width),
@@ -105,6 +229,23 @@ DirectXApp::DirectXApp(HWND hWnd, int Window_Width, int Window_Height) :
 			debug->Release();
 		}
 		FlagsDXGI |= DXGI_CREATE_FACTORY_DEBUG;
+	}
+#endif
+	const bool gpuDiag = IsGpuDiagRequested();
+#if !_DEBUG
+	if (gpuDiag)
+	{
+		ComPtr<ID3D12DeviceRemovedExtendedDataSettings> dred;
+		if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&dred))))
+		{
+			dred->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+			dred->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+		}
+		ComPtr<ID3D12Debug> diagDebug;
+		if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&diagDebug))))
+		{
+			diagDebug->EnableDebugLayer();
+		}
 	}
 #endif
 	ThrowIfFailed(CreateDXGIFactory2(FlagsDXGI, IID_PPV_ARGS(m_Factory.ReleaseAndGetAddressOf())));
@@ -173,6 +314,21 @@ DirectXApp::DirectXApp(HWND hWnd, int Window_Width, int Window_Height) :
 		infoQueue->Release();
 	}
 #endif
+	if (gpuDiag)
+	{
+		// デバッガが無くても読めるように、メッセージをログへ流す(Windows 11 の InfoQueue1)
+		ComPtr<ID3D12InfoQueue1> infoQueue1;
+		if (SUCCEEDED(m_Device.As(&infoQueue1)))
+		{
+			DWORD cookie = 0;
+			infoQueue1->RegisterMessageCallback(OnD3D12Message, D3D12_MESSAGE_CALLBACK_FLAG_NONE, nullptr, &cookie);
+			LOG->LogInfo("DX12_GPU_DIAG: デバッグレイヤーのメッセージをログへ出します");
+		}
+		else
+		{
+			LOG->LogError("DX12_GPU_DIAG: デバッグレイヤーが使えません(グラフィックスツール未導入?)");
+		}
+	}
 
 	hr = m_Device.As(&m_Device2);
 
@@ -381,6 +537,11 @@ DirectXApp::DirectXApp(HWND hWnd, int Window_Width, int Window_Height) :
 	CreatePipelineStateObject();
 
 	m_ShadowMap.Init();
+
+	// ---- DirectX 12 Advanced Systems ---- //
+	BindlessManager::Get().Init(m_Device.Get());
+	GpuParticleSystem::Get().Init(m_Device.Get());
+	GpuDrivenRenderer::Get().Init(m_Device.Get(), m_rootSignature.Get());
 
 	RunRHISmokeTest();	// RHI の動作確認（確認が済んだら消す）
 
@@ -773,7 +934,7 @@ void DirectXApp::CreateRootSignature()
 	// t8 平面反射
 
 	// 配列の数がそのまま定数バッファやSRVの数になる
-	CD3DX12_ROOT_PARAMETER rootParameters[7] = {};
+	CD3DX12_ROOT_PARAMETER rootParameters[8] = {};
 	// b0 ~ b3 にCBVを割り当てる
 	rootParameters[0].InitAsConstantBufferView(0, 0, D3D12_SHADER_VISIBILITY_ALL);
 	rootParameters[1].InitAsConstantBufferView(1, 0, D3D12_SHADER_VISIBILITY_ALL);
@@ -784,6 +945,10 @@ void DirectXApp::CreateRootSignature()
 	rootParameters[4].InitAsDescriptorTable(_countof(srvRange), srvRange, D3D12_SHADER_VISIBILITY_PIXEL);
 	rootParameters[5].InitAsConstantBufferView(4,0,D3D12_SHADER_VISIBILITY_VERTEX);
 	rootParameters[6].InitAsShaderResourceView(7,0,D3D12_SHADER_VISIBILITY_VERTEX);
+
+	// Bindless Textures (t0~t2047, space1)
+	CD3DX12_DESCRIPTOR_RANGE bindlessRange(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, BindlessManager::kMaxBindlessTextures, 0, 1);
+	rootParameters[7].InitAsDescriptorTable(1, &bindlessRange, D3D12_SHADER_VISIBILITY_ALL);
 
 
 	CD3DX12_STATIC_SAMPLER_DESC staticSamplerDesc[3] = {
@@ -1106,6 +1271,7 @@ void DirectXApp::CreatePipelineStateObject()
 
 	CreateBloomPSOs();
 	CreateDofPSOs();
+	CreateSpatialFogPSO();
 	CreateVolumetricPSO();
 	BuildCompositeSrvTable();
 }
@@ -1517,6 +1683,30 @@ void DirectXApp::CreateDofPSOs()
 	make(L"DepthOfField.hlsl", "DofCompositePS", DXGI_FORMAT_R8G8B8A8_UNORM, m_DofCompositePso);
 }
 
+void DirectXApp::CreateSpatialFogPSO()
+{
+	D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = {};
+	desc.pRootSignature = m_PostRootSignature.Get();
+	const Shader* vs = m_ShaderLibrary.Load(L"PostProcess.hlsl", "FullScreenVS", "vs_5_0");
+	const Shader* ps = m_ShaderLibrary.Load(L"SpatialFog.hlsl", "SpatialFogPS", "ps_5_0");
+	if (!vs || !ps) { OutputDebugStringA("SpatialFog shader load failed\n"); assert(false); return; }
+	desc.VS = vs->GetByteCode();
+	desc.PS = ps->GetByteCode();
+	desc.InputLayout = { nullptr, 0 };
+	desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+	desc.RasterizerState = CD3DX12_RASTERIZER_DESC(D3D12_DEFAULT);
+	desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+	desc.BlendState = CD3DX12_BLEND_DESC(D3D12_DEFAULT);
+	desc.DepthStencilState.DepthEnable = FALSE;
+	desc.DepthStencilState.StencilEnable = FALSE;
+	desc.DSVFormat = DXGI_FORMAT_UNKNOWN;
+	desc.SampleMask = UINT_MAX;
+	desc.SampleDesc.Count = 1;
+	desc.NumRenderTargets = 1;
+	desc.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+	m_Device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(m_SpatialFogPso.GetAddressOf()));
+}
+
 void DirectXApp::EnsureDofTargets()
 {
 	const UINT w = (std::max)(1u, static_cast<UINT>(m_Window_Width));
@@ -1630,6 +1820,42 @@ void DirectXApp::DepthOfFieldPass(
 	{
 		const auto cbv = m_CBAllocator.Allocate(slot, &down, sizeof(DofCB));
 		PostPass(m_DofCompositePso.Get(), m_DofSrvStart, cbv, scene.GetRTV(), w, h);
+	}
+
+	SetResourceBarrier(cmd, m_Depthbuffer.Get(),
+		D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+}
+
+void DirectXApp::SpatialFogPass(
+	RenderTexture& scene,
+	UINT w, UINT h,
+	const SpatialFogCB& cb)
+{
+	EnsureDofTargets();
+	if (!m_DofSceneCopy.IsValid() || m_SpatialFogPso == nullptr) return;
+
+	auto* cmd = Cmd();
+	const UINT slot = RecordSlot();
+
+	// 現在のシーンカラーを m_DofSceneCopy (t0) に退避
+	scene.Transition(cmd, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+	m_DofSceneCopy.Transition(cmd, D3D12_RESOURCE_STATE_RENDER_TARGET);
+	{
+		PostCB dummy{};
+		const auto cbv = m_CBAllocator.Allocate(slot, &dummy, sizeof(dummy));
+		PostPass(m_CopyPso.Get(), scene.GetSRV(), cbv, m_DofSceneCopy.GetRTV(), w, h);
+	}
+	m_DofSceneCopy.Transition(cmd, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+
+	// 深度バッファ (t2) をシェーダー読み取りへ遷移
+	SetResourceBarrier(cmd, m_Depthbuffer.Get(),
+		D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+
+	// 3D空間フォグを合成して scene に書き戻す
+	scene.Transition(cmd, D3D12_RESOURCE_STATE_RENDER_TARGET);
+	{
+		const auto cbv = m_CBAllocator.Allocate(slot, &cb, sizeof(SpatialFogCB));
+		PostPass(m_SpatialFogPso.Get(), m_DofSrvStart, cbv, scene.GetRTV(), w, h);
 	}
 
 	SetResourceBarrier(cmd, m_Depthbuffer.Get(),
@@ -2010,12 +2236,16 @@ HRESULT DirectXApp::BeginFrameRecord(UINT64 frameNumber)
 
 	HRESULT hr = m_CommandAllocator[m_RecordSlot]->Reset();
 	if (FAILED(hr)) {
+		LogDeviceRemoved(hr, "BeginFrameRecord: CommandAllocator::Reset");
 		return hr;
 	}
 
 	auto* cmd = m_CommandList[m_RecordSlot].Get();
 	hr = cmd->Reset(m_CommandAllocator[m_RecordSlot].Get(), nullptr);
-	if (FAILED(hr)) { return hr; }
+	if (FAILED(hr)) {
+		LogDeviceRemoved(hr, "BeginFrameRecord: CommandList::Reset");
+		return hr;
+	}
 
 	// このスロットのフェンス待ちは済んでいるので、ここで前回ぶんの計測結果を回収できる
 	GpuProfiler::Get().BeginFrame(cmd, m_RecordSlot);
@@ -2084,6 +2314,7 @@ void DirectXApp::GpuExecThreadMain()
 		const HRESULT hr = ExecuteFrame(job);
 		if (FAILED(hr))
 		{
+			LogDeviceRemoved(hr, "ExecuteFrame");
 			m_GpuExecResult.store(hr);
 		}
 

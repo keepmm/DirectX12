@@ -17,6 +17,7 @@
 #include <iomanip>
 #include <ctime>
 #include <deque>
+#include <mutex>
 #include "EngineAPI.hpp"
 
 #define LOG Logger::GetInstance()
@@ -65,7 +66,9 @@ public:
 	void LogError(const std::string& message);
 	void LogDebug(const std::string& message);
 
-	const std::deque<std::string>& GetRecentLogs() const;
+	/// @brief 最近のログ(コピー)
+	/// @note 参照を返すと、コンソールが回している最中にワーカースレッドが書き換えて壊れる
+	std::deque<std::string> GetRecentLogs() const;
 
 private:
 	Logger();
@@ -89,6 +92,8 @@ private:
 	LogLevel m_LastLogLevel = LogLevel::Info;
 	std::string m_LastRawMessage;
 	int m_LastCount = 0;
+
+	mutable std::mutex m_Mutex;
 };
 
 // マクロ

@@ -189,9 +189,10 @@ void Material::BuildPerFrame(const float4x4& view, const float4x4& projection, F
 	*out = data;
 }
 
-void Material::BuildPerObject(const float4x4& world, ObjectCB* out) const
+void Material::BuildPerObject(const float4x4& world, const float4& tint, ObjectCB* out) const
 {
 	ObjectCB data{};
+	data.tint = tint;
 
 	// 行列の作成
 	const auto w = DirectX::XMLoadFloat4x4(&world);
@@ -211,7 +212,8 @@ void Material::Apply(
 	UINT frameIndex,
 	ConstantBufferAllocator* cbAlloc,
 	const std::string& shaderName,
-	ID3D12PipelineState* overridePso)
+	ID3D12PipelineState* overridePso,
+	const float4& tint)
 {
 	// コマンドリストが空の場合は適用しない
 	if (commandList == nullptr) return;
@@ -240,7 +242,7 @@ void Material::Apply(
 
 	// b1
 	ObjectCB odata = {};
-	BuildPerObject(world, &odata);
+	BuildPerObject(world, tint, &odata);
 	const D3D12_GPU_VIRTUAL_ADDRESS b1 = cbAlloc->Allocate(frameSlot, &odata, sizeof(ObjectCB));
 
 	// b3 : パラメータ由来 → テクスチャ由来 の順に詰める(書き込むフィールドは重ならない)

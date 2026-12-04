@@ -33,7 +33,10 @@ static void CrLogPrintf(const char* fmt, ...)
 #include "imguiinit.hpp"
 #include "RuntimeScene.hpp"
 #include "PhysicsWorld.hpp"
+#include "GpuParticleSystem.hpp"
 #include "PrefabLibrary.hpp"
+#include "EntityClone.hpp"
+#include "ModelLoader.hpp"
 #include "Project.hpp"
 #include "SceneManager.hpp"
 
@@ -304,6 +307,25 @@ void ScriptHost::Open(World* world)
                 rs->GetWorld().DestroyEntityDeferred(static_cast<Entity>(entity));
         };
 
+    // シーンに置いた Entity を子ごと複製する(プロジェクトのプレハブ代わり)
+    s_ctx.cloneEntity = [](std::uint32_t source) -> std::uint32_t
+        {
+            auto* rs = RuntimeScene::Current();
+            if (rs == nullptr) return INVALID_ENTITY;
+            return EntityClone::Clone(rs->GetWorld(), static_cast<Entity>(source));
+        };
+
+    // 見た目のモデルを差し替える。読み込みは非同期なので、反映は読み終わってから
+    s_ctx.setMesh = [](std::uint32_t entity, const char* modelPath) -> bool
+        {
+            auto* rs = RuntimeScene::Current();
+            if (rs == nullptr || modelPath == nullptr) return false;
+            if (!rs->GetWorld().IsEntityAlive(static_cast<Entity>(entity))) return false;
+            ModelLoader::PopulateModelEntity(rs->GetWorld(), static_cast<Entity>(entity),
+                modelPath, rs, -1, false, {}, false);
+            return true;
+        };
+
     s_ctx.loadScene = [](const char* sceneName, bool withFade)
         {
             if (s_SceneManager == nullptr || sceneName == nullptr) return;
@@ -313,6 +335,20 @@ void ScriptHost::Open(World* world)
 
             if (withFade) s_SceneManager->RequestSceneChangeWithFade(sceneName);
             else          s_SceneManager->LoadScene(sceneName);
+        };
+
+    // DirectX 12 Async Compute GPU パーティクル
+    s_ctx.spawnGpuParticles = [](float x, float y, float z,
+        float vx, float vy, float vz,
+        float r, float g, float b, float a,
+        float size, float life, int count, int type)
+        {
+            GpuParticleSystem::Get().Emit(
+                float3{ x, y, z },
+                float3{ vx, vy, vz },
+                float4{ r, g, b, a },
+                size, life, static_cast<uint32_t>(count), static_cast<uint32_t>(type)
+            );
         };
 
     // ---- 物理 ---- //
@@ -548,6 +584,8 @@ void ScriptHost::Update(float dt, World* world)
 void ScriptHost::Close()
 {
 	if (!s_isOpen) return;
+	// 終了時はワールドを先に壊しているので、閉じる処理(CR_CLOSE)に古いワールドを触らせない
+	s_ctx.world = nullptr;
 	cr_plugin_close(s_plugin);
 	s_isOpen = false;
 }

@@ -12,6 +12,7 @@ void Logger::WriteLog(LogLevel level, const std::string& message)
 {
     // 初期化がされていない場合これ以上処理しない
     if (!m_Init) return;
+    std::lock_guard<std::mutex> lock(m_Mutex);
 
 	std::string TimeStamp = GetCurrentTime();
 	std::string LevelStr = GetLogLevelString(level);
@@ -188,8 +189,9 @@ void Logger::LogDebug(const std::string& message)
 	WriteLog(LogLevel::Debug, message);
 }
 
-const std::deque<std::string>& Logger::GetRecentLogs() const
+std::deque<std::string> Logger::GetRecentLogs() const
 {
+    std::lock_guard<std::mutex> lock(m_Mutex);
     return m_RecentLogs;
 }
 

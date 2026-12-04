@@ -123,6 +123,10 @@ int APIENTRY _tWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPTSTR lpCm
 
 	APPLICATION->Run();
 
+	// ウィンドウを閉じて Run を抜けたら、描画スレッドを止めてから片付ける。
+	// 止めていない std::thread を持ったまま Application が破棄されると、強制終了になる
+	APPLICATION->Terminate();
+
 	CoUninitialize();
 
 	return 0;

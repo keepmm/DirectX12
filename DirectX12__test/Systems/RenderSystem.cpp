@@ -1,4 +1,5 @@
-﻿#include "RenderSystem.hpp"
+﻿#include "../GpuDrivenRenderer.hpp"
+#include "RenderSystem.hpp"
 #include "LightSystem.hpp"
 #include "../World.hpp"
 #include "../Components.hpp"
@@ -36,7 +37,7 @@ void RenderSystem::Publish(_In_ World& world, _In_ FramePipeline& fp)
 			MeshComponent& mesh,
 			MaterialComponent& material)
 		{
-			if (mesh.mesh == nullptr || material.material == nullptr)
+			if (mesh.mesh == nullptr || material.material == nullptr || !mesh.visible)
 			{
 				return;
 			}
@@ -106,6 +107,12 @@ void RenderSystem::Draw(
 	if (renderContext.CommandList == nullptr)
 	{
 		return;
+	}
+
+	const bool isOpaquePass = (filter == DrawFilter::OPAQUE_NOTOON || filter == DrawFilter::OPAQUEONLY || filter == DrawFilter::ALL);
+	if (RenderSettings::Get().gpuDrivenRendering && isOpaquePass)
+	{
+		GpuDrivenRenderer::Get().BeginFrame();
 	}
 
 	if (renderContext.useMeshShader)
@@ -342,14 +349,14 @@ void RenderSystem::Draw(
 #endif
 
 	world.Each<TransformComponent, MeshComponent, MaterialComponent>(
-		[&world, &renderContext, filter, &resolvePass, identityBoneVA](
+		[&world, &renderContext, filter, &resolvePass, identityBoneVA, overidePso, isOpaquePass](
 			Entity entity,
 			TransformComponent& transform,
 			MeshComponent& mesh,
 			MaterialComponent& material
 			)
 		{
-			if (mesh.mesh == nullptr || material.material == nullptr)
+			if (mesh.mesh == nullptr || material.material == nullptr || !mesh.visible)
 			{
 				return;
 			}
@@ -407,14 +414,8 @@ void RenderSystem::Draw(
 					BuildCulledLightCB(renderContext.lightCb,
 						transform.position, cull.radius, cull.maxLights, culled);
 					b2 = renderContext.cbAllocator->Allocate(slot, &culled, sizeof(LightCB));
+					if (b2 != 0) renderContext.CommandList->SetGraphicsRootConstantBufferView(2, b2);
 				}
-				else
-				{
-					b2 = renderContext.cbAllocator->Allocate(slot,
-						&renderContext.lightCb, sizeof(LightCB));
-				}
-
-				if (b2 != 0) renderContext.CommandList->SetGraphicsRootConstantBufferView(2, b2);
 			}
 
 			// --- b4(root 5): ボーン行列パレット + morphActiveフラグ ---
@@ -492,6 +493,8 @@ void RenderSystem::Draw(
 				const UINT sub = mesh.mesh->GetSubMeshCount();
 				for (UINT s = 0; s < sub; ++s)
 				{
+					if (mesh.IsSubMeshHidden(s)) continue;
+
 					UINT mi = mesh.mesh->GetSubMeshMaterialIndex(s);
 					if (mi >= material.materials.size()) mi = 0;
 					auto& mat = material.materials[mi];
@@ -507,6 +510,25 @@ void RenderSystem::Draw(
 					if (filter == DrawFilter::OPAQUEONLY && isTransparent)		 continue;
 					if (filter == DrawFilter::TRANSPARENTONLY && !isTransparent) continue;
 
+					const bool isStatic = !world.HasComponent<AnimatorComponent>(entity);
+					const bool useGpuDriven = RenderSettings::Get().gpuDrivenRendering && isStatic && !renderContext.wireframe && isOpaquePass && !isTransparent;
+					if (useGpuDriven)
+					{
+						const UINT slot = renderContext.frameIndex % RTV_NUM;
+						ObjectCB odata{};
+						odata.tint = mesh.tint;
+						const auto w = DirectX::XMLoadFloat4x4(reinterpret_cast<const DirectX::XMFLOAT4X4*>(&transform.world));
+						DirectX::XMStoreFloat4x4(reinterpret_cast<DirectX::XMFLOAT4X4*>(&odata.world), DirectX::XMMatrixTranspose(w));
+						D3D12_GPU_VIRTUAL_ADDRESS b1 = renderContext.cbAllocator ? renderContext.cbAllocator->Allocate(slot, &odata, sizeof(ObjectCB)) : 0;
+						if (b1 != 0)
+						{
+							const float radius = 2.5f * (std::max)({ transform.scale.x, transform.scale.y, transform.scale.z, 1.0f });
+							GpuDrivenRenderer::Get().AddInstance(
+								mesh.mesh.get(), static_cast<int>(s), mat.get(), resolvePass(sn), overidePso,
+								transform.world, transform.position, radius, b1);
+							continue;
+						}
+					}
 					mat->Apply(renderContext.CommandList, transform.world,
 						renderContext.view, renderContext.projection,
 						renderContext.wireframe, renderContext.frameIndex,
@@ -526,6 +548,25 @@ void RenderSystem::Draw(
 
 				if (!skip)
 				{
+					const bool isStatic = !world.HasComponent<AnimatorComponent>(entity);
+					const bool useGpuDriven = RenderSettings::Get().gpuDrivenRendering && isStatic && !renderContext.wireframe && isOpaquePass && !isTransparent;
+					if (useGpuDriven)
+					{
+						const UINT slot = renderContext.frameIndex % RTV_NUM;
+						ObjectCB odata{};
+						odata.tint = mesh.tint;
+						const auto w = DirectX::XMLoadFloat4x4(reinterpret_cast<const DirectX::XMFLOAT4X4*>(&transform.world));
+						DirectX::XMStoreFloat4x4(reinterpret_cast<DirectX::XMFLOAT4X4*>(&odata.world), DirectX::XMMatrixTranspose(w));
+						D3D12_GPU_VIRTUAL_ADDRESS b1 = renderContext.cbAllocator ? renderContext.cbAllocator->Allocate(slot, &odata, sizeof(ObjectCB)) : 0;
+						if (b1 != 0)
+						{
+							const float radius = 2.5f * (std::max)({ transform.scale.x, transform.scale.y, transform.scale.z, 1.0f });
+							GpuDrivenRenderer::Get().AddInstance(
+								mesh.mesh.get(), -1, material.material.get(), resolvePass(material.shaderName), overidePso,
+								transform.world, transform.position, radius, b1);
+							return;
+						}
+					}
 					material.material->Apply(renderContext.CommandList, transform.world,
 						renderContext.view, renderContext.projection,
 						renderContext.wireframe, renderContext.frameIndex,
@@ -553,6 +594,8 @@ void RenderSystem::Draw(
 						const UINT sub = mesh.mesh->GetSubMeshCount();
 						for (UINT s = 0; s < sub; ++s)
 						{
+							if (mesh.IsSubMeshHidden(s)) continue;
+
 							UINT mi = mesh.mesh->GetSubMeshMaterialIndex(s);
 							if (mi >= material.materials.size()) mi = 0;
 							auto& mat = material.materials[mi];
@@ -585,4 +628,22 @@ void RenderSystem::Draw(
 			}
 		}
 	);
+
+	if (RenderSettings::Get().gpuDrivenRendering && isOpaquePass)
+	{
+		using namespace DirectX;
+		XMMATRIX v = XMLoadFloat4x4(reinterpret_cast<const XMFLOAT4X4*>(&renderContext.view));
+		XMMATRIX p = XMLoadFloat4x4(reinterpret_cast<const XMFLOAT4X4*>(&renderContext.projection));
+		XMFLOAT4X4 vp;
+		XMStoreFloat4x4(&vp, XMMatrixMultiply(v, p));
+
+		GpuDrivenRenderer::Get().RenderAllBatches(
+			renderContext.CommandList,
+			renderContext.view,
+			renderContext.projection,
+			vp,
+			renderContext.frameIndex,
+			renderContext.cbAllocator
+		);
+	}
 }
